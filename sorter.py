@@ -20,7 +20,7 @@ from pathlib import Path
 
 import stashcore as sc
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 APP = "PoE Stash Sorter"
 IS_WIN = sys.platform == "win32"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -746,6 +746,9 @@ class SorterApp:
         self.start_btn.pack(side="left")
         self.button(btns, "Rescan", self.rescan_for_plan).pack(side="left", padx=(8, 0))
         self.button(btns, "Back", self.build_main).pack(side="left", padx=(8, 0))
+        self.status = tk.Label(self.wrap, text="", font=FS, fg=MUTED, bg=BG, anchor="w", justify="left",
+                               wraplength=380)
+        self.status.pack(fill="x", pady=(8, 0))
         tk.Label(self.wrap, text="Pressing the Sort hotkey again also starts it. While it runs, the window "
                                  "shrinks to a small bar between your stash and inventory.", font=FS, fg=MUTED,
                  bg=BG, anchor="w", justify="left", wraplength=380).pack(fill="x", pady=(10, 0))
@@ -1052,8 +1055,9 @@ class SorterApp:
         self.render()
 
     def set_status(self, text, colour=MUTED):
-        if not self.settings_open:
-            self.status.configure(text=text, fg=colour)
+        st = getattr(self, "status", None)
+        if st is not None and st.winfo_exists():          # the main and plan screens have a status line
+            st.configure(text=text, fg=colour)
 
     def poe_in_front(self) -> bool:
         return foreground_pid() in self.pids
@@ -1169,44 +1173,69 @@ class SorterApp:
         try:
             while True:
                 what, arg = self.ui.get_nowait()
-                if what == "captured":
-                    self.key_chosen(arg)
-                elif what == "status":
-                    self.set_status(*arg)
-                elif what == "render":
-                    self.render()
-                elif what == "hotkey_sort":
-                    if self.mode == "plan":
-                        self.start_sort()
-                    elif self.mode in ("main", "done"):
-                        self.open_plan()
-                elif what == "move":
-                    self.root.geometry("+%d+%d" % arg)
-                elif what == "bar":
-                    self.update_bar(arg)
-                elif what == "bar_place":
-                    self.place_bar(arg)
-                elif what == "stopped":
-                    self.bar_stopped(arg)
-                elif what == "finished":
-                    self.build_done(arg)
-                elif what == "scanned":
-                    if self.after_scan == "plan" and self.scan:
-                        self.after_scan = ""
-                        self.make_plan(self.scan)
-                        self.build_plan()
-                elif what == "done":
-                    self.busy = ""
-                    self.after_scan = ""
-                    self._pre_sig = None
-                    self.render()
+                try:
+                    self.handle_msg(what, arg)
+                except Exception:
+                    log_error(f"ui message {what}")
+                    if what == "done":
+                        self.busy = ""
         except queue.Empty:
             pass
         self.root.after(100, self.pump)
 
+    def run_worker(self, fn):
+        def go():
+            try:
+                fn()
+            except Exception:                            # anything a worker didn't catch: never stay 'busy'
+                log_error(fn.__name__)
+                if self.busy == "sort":
+                    self.ui.put(("stopped", ("something went wrong - see poe_stash_sorter_data\\errors.txt", "", "")))
+                self.ui.put(("done", None))
+        self.worker = threading.Thread(target=go, daemon=True)
+        self.worker.start()
+
+    def handle_msg(self, what, arg):
+        if what == "captured":
+            self.key_chosen(arg)
+        elif what == "status":
+            self.set_status(*arg)
+        elif what == "render":
+            self.render()
+        elif what == "hotkey_sort":
+            if self.mode == "plan":
+                self.start_sort()
+            elif self.mode in ("main", "done"):
+                self.open_plan()
+        elif what == "move":
+            self.root.geometry("+%d+%d" % arg)
+        elif what == "bar":
+            self.update_bar(arg)
+        elif what == "bar_place":
+            self.place_bar(arg)
+        elif what == "stopped":
+            self.bar_stopped(arg)
+        elif what == "finished":
+            self.build_done(arg)
+        elif what == "scanned":
+            if self.after_scan == "plan" and self.scan:
+                self.after_scan = ""
+                self.make_plan(self.scan)
+                self.build_plan()
+        elif what == "done":
+            self.busy = ""
+            self.after_scan = ""
+            self._pre_sig = None
+            self.render()
+
     def refresh(self):
         """Every 1.5 s: is PoE running, and (when it's in front) is the stash open / inventory free?"""
         try:
+            w = getattr(self, "worker", None)
+            if self.busy and (w is None or not w.is_alive()) and self.ui.empty():
+                self.busy = ""                           # its worker is gone: don't stay greyed out
+                self.after_scan = ""
+                self.render()
             if not self.busy:
                 self.poe = find_poe()
                 self.pids = frozenset(self.poe)
@@ -1322,7 +1351,7 @@ class SorterApp:
         self.busy = "calibrate"
         self.stop.clear()
         self.render()
-        threading.Thread(target=self._calibrate, daemon=True).start()
+        self.run_worker(self._calibrate)
 
     def _calibrate(self):
         try:
@@ -1382,7 +1411,7 @@ class SorterApp:
         self.busy = "scan"
         self.stop.clear()
         self.render()
-        threading.Thread(target=self._scan, daemon=True).start()
+        self.run_worker(self._scan)
 
     def search(self, text, g, settle):
         """Type `text` into the stash search (Ctrl+F, select all, paste). Returns (screenshot, outlined rects)
@@ -1418,10 +1447,11 @@ class SorterApp:
         press("backspace")
 
     def _scan(self):
-        cal = self.calib()
-        saved_clip = clipboard_get()
+        saved_clip = None
         typed = False
         try:
+            cal = self.calib()
+            saved_clip = clipboard_get()
             types = sc.term_list(self.s)
             self.ui.put(("status", ("Scanning - switching to the game…", GOLD_HI)))
             if not self.bring_poe_front():
@@ -1579,7 +1609,7 @@ class SorterApp:
         self.stop_info = None
         self.build_bar()
         self.root.attributes("-topmost", True)
-        threading.Thread(target=self._sort, daemon=True).start()
+        self.run_worker(self._sort)
 
     def read_occ(self, g) -> list:
         return sc.occupancy(self.grab_client(*g.bbox()), g)

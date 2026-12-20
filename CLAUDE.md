@@ -135,6 +135,7 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.3.1 - Fix: Rescan on the plan screen froze the app (everything greyed out). The UI message loop now survives any error, and a busy state with no worker clears itself.
 - 0.3.0 - No more stray items inside another type's band; item level order; faster moves.
 - 0.2.0 - Sort: plan screen, slim bar, verified moves, Columns/Rows fill.
 - 0.1.0 - Calibrate, search-based Scan and the planned-layout preview (no moves yet).
