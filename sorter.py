@@ -20,7 +20,7 @@ from pathlib import Path
 
 import stashcore as sc
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 APP = "PoE Stash Sorter"
 IS_WIN = sys.platform == "win32"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -282,7 +282,7 @@ def move_mouse(x: int, y: int) -> None:
 def click(x: int, y: int, ctrl: bool = False) -> None:
     """Move there and left-click once (with Ctrl held for Ctrl+click). Screen coordinates."""
     move_mouse(x, y)
-    time.sleep(0.03)
+    time.sleep(0.012)
     if ctrl:
         _u32.SendInput(1, ctypes.byref(_key(SC["ctrl"], False)), ctypes.sizeof(INPUT))
         time.sleep(0.025)
@@ -291,7 +291,7 @@ def click(x: int, y: int, ctrl: bool = False) -> None:
         i.type = 0
         i.u.mi = MOUSEINPUT(0, 0, 0, flag, 0, OUR_TAG)
         _u32.SendInput(1, ctypes.byref(i), ctypes.sizeof(INPUT))
-        time.sleep(0.02)
+        time.sleep(0.012)
     if ctrl:
         time.sleep(0.02)
         _u32.SendInput(1, ctypes.byref(_key(SC["ctrl"], True)), ctypes.sizeof(INPUT))
@@ -942,6 +942,15 @@ class SorterApp:
         tk.Checkbutton(w, text="Keep this window on top", variable=v, command=top_changed, font=FS, fg=TEXT,
                        bg=BG, selectcolor=CARD, activebackground=BG, activeforeground=TEXT, anchor="w",
                        highlightthickness=0, bd=0).pack(fill="x", pady=(8, 0))
+        lv = tk.BooleanVar(value=self.s.get("levels", True))
+
+        def lv_changed():
+            self.s["levels"] = bool(lv.get())
+            self.save()
+        tk.Checkbutton(w, text="Order each type by item level, high to low (8 more searches per scan)",
+                       variable=lv, command=lv_changed, font=FS, fg=TEXT, bg=BG, selectcolor=CARD,
+                       activebackground=BG, activeforeground=TEXT, anchor="w", highlightthickness=0,
+                       bd=0).pack(fill="x", pady=(4, 0))
         o = tk.Label(w, text="Open the data folder", font=FS, fg=GOLD_HI, bg=BG, cursor="hand2", anchor="w")
         o.pack(fill="x", pady=(8, 0))
         o.bind("<Button-1>", lambda e: (DATA.mkdir(exist_ok=True), os.startfile(DATA)))
@@ -1149,6 +1158,8 @@ class SorterApp:
             scan["moves"], scan["stuck"] = moves, ""
             st = sc.plan_stats(moves, len(items), self.s.get("speed", 1.0))
             st["items_moved"] = len({m.iid for m in moves})
+            if self.s.get("sec_per_move"):
+                st["seconds"] = round(len(moves) * self.s["sec_per_move"])
             scan["stats"] = st
         except sc.Stuck as e:
             scan["moves"], scan["stats"], scan["stuck"] = None, None, str(e)
@@ -1451,6 +1462,13 @@ class SorterApp:
                 pics[f"{i:02d}_{t.key}"] = shot
                 if i == 1 and not rects and not self.search_took(base, shot, g, occ):
                     raise Stopped("the search box didn't respond to Ctrl+F")
+            levels = []
+            if self.s.get("levels", True):
+                for k, (place, bit, term) in enumerate(sc.ILVL_TERMS, 1):
+                    self.ui.put(("status", (f"Reading item levels {k}/{len(sc.ILVL_TERMS)}…", GOLD_HI)))
+                    shot, rects = self.search(term, g, settle)
+                    levels.append((place, bit, rects))
+                    pics[f"L{k}_{place}_{bit}"] = shot
             # footprints for anything no term outlined: a catch-all search
             owned = {(cc, rr) for (c, r, w, h) in all_rects for rr in range(r, r + h) for cc in range(c, c + w)}
             missing = [(c, r) for r in range(g.rows) for c in range(g.cols) if occ[r][c] != "empty" and (c, r) not in owned]
@@ -1470,6 +1488,7 @@ class SorterApp:
             typed = False
 
             items = sc.assemble(occ, matches)
+            leveled = sc.apply_levels(items, levels) if levels else 0
             try:
                 self.check_live(cal)                     # inventory room, for the plan
             except Exception:
@@ -1481,7 +1500,9 @@ class SorterApp:
             self.save_last_scan(pics, occ)
             self.ui.put(("scanned", None))
             unk = sum(1 for it in items if not it.type)
-            self.ui.put(("status", (f"Scanned {len(items)} items at {self.scan['when']}"
+            lv = (f", item levels read for {leveled}" if leveled else
+                  " - couldn't read item levels" if levels else "")
+            self.ui.put(("status", (f"Scanned {len(items)} items at {self.scan['when']}{lv}"
                                     + (f" - {unk} not recognised" if unk else "") + ". Nothing was moved.", GREEN)))
         except Stopped as e:
             self.ui.put(("status", (f"Scan stopped: {e}. Nothing was moved.", RED)))
@@ -1517,7 +1538,7 @@ class SorterApp:
     def save_last_scan(self, pics, occ):
         try:
             LAST.mkdir(parents=True, exist_ok=True)
-            for old in LAST.glob("[0-9]*.png"):
+            for old in list(LAST.glob("[0-9]*.png")) + list(LAST.glob("L[0-9]*.png")):
                 old.unlink()
             for name, shot in pics.items():
                 write_png(LAST / f"{name}.png", shot)
@@ -1535,8 +1556,8 @@ class SorterApp:
             return
         try:
             types = sc.types_from(d["types"])
-            items = [sc.Item(x["c"], x["r"], x["w"], x["h"], x["type"], x.get("also", []), x.get("exact", True))
-                     for x in d["items"]]
+            items = [sc.Item(x["c"], x["r"], x["w"], x["h"], x["type"], x.get("also", []), x.get("exact", True),
+                             x.get("ilvl", 0)) for x in d["items"]]
             g = sc.Grid.from_dict(d["grid"])
             scan = {"items": items, "types": types, "cols": g.cols, "grid": g, "occupied": 0,
                     "when": d.get("when", ""), "t": 0}
@@ -1627,6 +1648,7 @@ class SorterApp:
             planner = sc.Planner(items, targets, n, n, busy)
             total = len(planner.simulate())
             per_move = []
+            self.seen = {}
 
             while True:
                 mv = planner.next_move()
@@ -1647,7 +1669,7 @@ class SorterApp:
                 self.safe_point(*src_pt, boxes)
                 self.safe_point(*dst_pt, boxes)
                 # the spot must really be empty before we pick anything up (no swaps, ever)
-                docc = self.read_occ(dst_g)
+                docc = self.seen.pop(id(dst_g), None) or self.read_occ(dst_g)
                 own = set(it_cells(mv.src, it)) if src_g is dst_g else set()
                 if any(docc[r][c] != "empty" for c, r in it_cells(mv.dst, it) if (c, r) not in own):
                     raise Stopped("the spot it was going to isn't empty", cur)
@@ -1689,6 +1711,12 @@ class SorterApp:
             self.make_plan(scan)
             note = ("Everything is where the plan put it." if not bad else
                     f"{bad} spots look empty at the end - press Scan to check.")
+            if len(per_move) >= 10:
+                self.s["sec_per_move"] = round(sum(per_move) / len(per_move), 3)
+                self.save()
+            if per_move:
+                note += (f"\nAverage {sum(per_move) / len(per_move):.2f} s per move with a {self.s['move_ms']} ms"
+                         " pause between clicks (Settings).")
             self.ui.put(("finished", {"moves": done, "secs": time.time() - t0, "note": note, "items": items,
                                       "before": before, "after": after, "types": scan["types"], "cols": n}))
         except Stopped as e:
@@ -1722,10 +1750,11 @@ class SorterApp:
             docc = self.read_occ(dst_g)
             socc = docc if src_g is dst_g else self.read_occ(src_g)
             if all(docc[r][c] != "empty" for c, r in dst) and all(socc[r][c] == "empty" for c, r in src):
+                self.seen = {id(dst_g): docc, id(src_g): socc}     # fresh look, reused by the next move
                 return True
             if time.time() > end:
                 return False
-            time.sleep(0.06)
+            time.sleep(0.025)
 
     def close(self):
         self.stop.set()

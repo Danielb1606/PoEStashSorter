@@ -3,12 +3,20 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status (v0.2.0, 2026-12-20)
+## Status (v0.3.0, 2026-12-20)
 - Built: Calibrate, Scan (search-based), the planned-layout preview, Settings (Sort/Kill hotkeys, editable term
   list, wait per search, pause between clicks), D1 icon. Hub tile since hub 1.7.0.
 - Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed, all fit.
-- v0.2.0 adds **Sort** (real moves) - NOT yet run on the real game. First run must be with Dan watching on D1;
-  then tune `move_ms` (Settings → Pause between clicks, starts at 130 ms) and the drop offset if needed.
+- Sort (real moves) worked on Dan's first D1 run (v0.2.0). His feedback → v0.3.0: a ring had filled a gap in
+  the one-hand weapon band (fixed: "intruder" repair pass), sort each type by item level high to low, go faster.
+- **Item level**: 8 extra searches per scan (`ILVL_TERMS`, bit patterns of the tens and units digits, e.g.
+  '"item level: [2367][0-9]"'), combined by `apply_levels`. NOT yet confirmed on the real game that the
+  "Item Level:" line is searchable - check the scan status ("item levels read for N") and `last_scan/L*.png`.
+  Ordering is level high→low among items of the same type AND size (mixed sizes stay biggest-first, otherwise
+  the band packs badly - tried, it scattered items). Setting `levels` (on by default).
+- Speed: shorter click sleeps, reuses the last check's picture, polls every 25 ms, and the plan's time
+  estimate uses the measured seconds per move from the last sort (`sec_per_move`). `move_ms` (Settings →
+  Pause between clicks) is the main knob; Dan's first run was at 130 ms.
 - Sort UI (Dan picked "D then C" from the mockups): Sort → scan if older than 10 min → **plan screen** (items to
   move / already in place / inventory trips / estimate, Now + After grids, Columns/Rows toggle, pre-flight
   checks: stash open, planner found room, kill key set, cursor check calibrated) → Start (or Sort hotkey again)
@@ -127,5 +135,6 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.3.0 - No more stray items inside another type's band; item level order; faster moves.
 - 0.2.0 - Sort: plan screen, slim bar, verified moves, Columns/Rows fill.
 - 0.1.0 - Calibrate, search-based Scan and the planned-layout preview (no moves yet).

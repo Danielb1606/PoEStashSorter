@@ -195,6 +195,31 @@ def test_fill_directions():
     check(sc.describe_move(mv, "Helmet") == "Helmet \u2192 column 9, row 4", "move text is 1-based")
 
 
+def test_levels_and_bands():
+    a, b, c = sc.Item(0, 0, 1, 1, "ring"), sc.Item(1, 0, 1, 1, "ring"), sc.Item(2, 0, 1, 1, "ring")
+    res = [("tens", v, [(x.c, x.r, 1, 1) for x, lv in ((a, 82), (b, 7), (c, 45)) if (lv // 10) & v])
+           for v in (1, 2, 4, 8)]
+    res += [("units", v, [(x.c, x.r, 1, 1) for x, lv in ((a, 82), (b, 7), (c, 45)) if (lv % 10) & v])
+            for v in (1, 2, 4, 8)]
+    check(sc.apply_levels([a, b, c], res) == 3, "levels read for all three")
+    check((a.ilvl, b.ilvl, c.ilvl) == (82, 7, 45), f"exact levels {a.ilvl, b.ilvl, c.ilvl}")
+    check(len(sc.ILVL_TERMS) == 8 and all(t.startswith('"item level: ') for _, _, t in sc.ILVL_TERMS), "8 level terms")
+    types = sc.types_from(sc.default_types())
+    for fill in sc.FILLS:
+        p, _ = sc.plan_layout([b, a, c], types, 4, 4, fill)
+        idx = (lambda q: q[1] * 4 + q[0]) if fill == "rows" else (lambda q: q[0] * 4 + q[1])
+        got = [x.ilvl for x in sorted((a, b, c), key=lambda x: idx(p[id(x)]))]
+        check(got == [82, 45, 7], f"{fill}: highest level first {got}")
+    # a lone ring in the one-hand band is an intruder; a band wrapping to the next column is not
+    slots = [(sc.Item(0, 0, 1, 3, "onehand"), (0, 0)), (sc.Item(0, 0, 1, 1, "ring"), (0, 3)),
+             (sc.Item(0, 0, 1, 4, "onehand"), (1, 0)), (sc.Item(0, 0, 1, 1, "ring"), (2, 0)),
+             (sc.Item(0, 0, 1, 1, "ring"), (2, 1))]
+    bad = sc.intruders(slots, 4, 4, "columns")
+    check([sp for _, sp in bad] == [(0, 3)], f"ring in the weapon band found {bad}")
+    wrap = [(sc.Item(0, 0, 1, 1, "ring"), (0, 3)), (sc.Item(0, 0, 1, 1, "ring"), (1, 0))]
+    check(sc.intruders(wrap, 4, 4, "columns") == [], "a band wrapping to the next column is one band")
+
+
 def test_terms_and_settings():
     s = sc.merge_settings({"game": "poe9", "sort_keys": [{"dev": "key", "vk": 0x75, "mods": []}, "junk"],
                            "settle_ms": 5})

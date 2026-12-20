@@ -387,6 +387,7 @@ class Item:
     type: str = ""                  # TypeDef.key, "" = unknown
     also: List[str] = field(default_factory=list)   # other types that matched too (flag)
     exact: bool = True              # footprint seen as an outline (False = guessed from the background)
+    ilvl: int = 0                   # item level read with the level searches (0 = none / unknown)
 
     @property
     def cells(self) -> List[Tuple[int, int]]:
@@ -398,7 +399,7 @@ class Item:
 
     def to_dict(self) -> dict:
         return {"c": self.c, "r": self.r, "w": self.w, "h": self.h, "type": self.type, "also": self.also,
-                "exact": self.exact}
+                "exact": self.exact, "ilvl": self.ilvl}
 
 
 def assemble(occ: List[List[str]], matches: Sequence[Tuple[str, List[Tuple[int, int, int, int]]]]) -> List[Item]:
@@ -470,11 +471,44 @@ def pack_order(items: Sequence[Item], types: Sequence[TypeDef]) -> List[Item]:
 
     def key(it: Item):
         # grouped by type (Dan: "grouped by item type"); tallest/biggest first inside each type
-        return (group.get(it.type, 3), order.get(it.type, 99), -it.h, -it.area, it.r, it.c)
+        # biggest first (tight packing), then item level high to low (Dan)
+        return (group.get(it.type, 3), order.get(it.type, 99), -it.h, -it.area, -it.ilvl, it.r, it.c)
     return sorted(items, key=key)
 
 
 FILLS = ("columns", "rows")
+
+# Item level, read with 8 searches instead of 100: each one asks "is this bit of the tens (or units) digit
+# set?" e.g. tens bit 1 = tens digit in 2,3,6,7 -> '"item level: [2367][0-9]"'. One-digit levels match none
+# (they count as 0, i.e. lowest) - fine for sorting high to low.
+_BITS = [(1, "13579"), (2, "2367"), (4, "4567"), (8, "89")]
+ILVL_TERMS = ([("tens", v, f'"item level: [{d}][0-9]"') for v, d in _BITS]
+              + [("units", v, f'"item level: [0-9][{d}]"') for v, d in _BITS])
+
+
+def apply_levels(items: Sequence[Item], results: Sequence[Tuple[str, int, List[Tuple[int, int, int, int]]]]) -> int:
+    """Set item.ilvl from the level searches' outlined rects. Returns how many items got a level."""
+    owner = {}
+    for it in items:
+        it.ilvl = 0
+        for x in it.cells:
+            owner[x] = it
+    tens: Dict[int, int] = {}
+    units: Dict[int, int] = {}
+    for place, bit, rects in results:
+        for (c, r, w, h) in rects:
+            it = owner.get((c, r))
+            if it is None:
+                continue
+            d = tens if place == "tens" else units
+            d[id(it)] = d.get(id(it), 0) | bit
+    n = 0
+    for it in items:
+        t, u = tens.get(id(it), 0), units.get(id(it), 0)
+        if t or u:
+            it.ilvl = min(t, 9) * 10 + min(u, 9)
+            n += 1
+    return n
 
 
 def fit_spot(free, cols, rows, w, h, fill="columns"):
@@ -490,8 +524,8 @@ def fit_spot(free, cols, rows, w, h, fill="columns"):
     return None
 
 
-def _first_fit(order, cols, rows, fill):
-    grid = [[False] * cols for _ in range(rows)]
+def _first_fit(order, cols, rows, fill, blocked=frozenset()):
+    grid = [[(c, r) in blocked for c in range(cols)] for r in range(rows)]
     slots, left = [], []
     for it in order:
         spot = fit_spot(lambda c, r: not grid[r][c], cols, rows, it.w, it.h, fill)
@@ -505,43 +539,111 @@ def _first_fit(order, cols, rows, fill):
     return slots, left
 
 
+def intruders(slots, cols, rows, fill="columns") -> List[Tuple[Item, Tuple[int, int]]]:
+    """Items cut off from the main block of their own type (Dan saw a ring land in a gap among the one-hand
+    weapons). Items touch when they share an edge, or when one cell follows the other in fill order
+    (a band wrapping to the next column/row is still one band)."""
+    owner = {}
+    for k, (it, (c, r)) in enumerate(slots):
+        for rr in range(r, r + it.h):
+            for cc in range(c, c + it.w):
+                owner[(cc, rr)] = k
+
+    def follow(c, r):
+        if fill == "rows":
+            return (c + 1, r) if c + 1 < cols else (0, r + 1)
+        return (c, r + 1) if r + 1 < rows else (c + 1, 0)
+    link: Dict[int, set] = {k: set() for k in range(len(slots))}
+    for (c, r), k in owner.items():
+        for n in ((c + 1, r), (c, r + 1), follow(c, r)):
+            o = owner.get(n)
+            if o is not None and o != k and slots[o][0].type == slots[k][0].type:
+                link[k].add(o)
+                link[o].add(k)
+    comps: Dict[str, List[List[int]]] = {}
+    seen = set()
+    for k in range(len(slots)):
+        if k in seen:
+            continue
+        stack, comp = [k], []
+        seen.add(k)
+        while stack:
+            x = stack.pop()
+            comp.append(x)
+            for y in link[x] - seen:
+                seen.add(y)
+                stack.append(y)
+        comps.setdefault(slots[k][0].type, []).append(comp)
+    out = []
+    for lst in comps.values():
+        if len(lst) < 2:
+            continue
+        big = max(lst, key=lambda cp: sum(slots[x][0].area for x in cp))
+        for cp in lst:
+            if cp is not big:
+                out.extend(slots[x] for x in cp)
+    return out
+
+
 def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows: int, fill: str = "columns"):
     """Where every item goes, first fit in pack order (columns or rows, Dan's choice per sort).
     If a nearly full tab leaves something over, it tries looser orders (size before type inside each group,
-    then simply biggest first) and keeps the first that fits everything.
-    Items of the same type and size are interchangeable, so one already sitting on a slot of its kind keeps
-    it - fewer moves. Returns ({id(item): (c, r)}, unplaced items)."""
+    then simply biggest first) and keeps the first that fits everything. Then it tidies: an item that landed
+    alone in a gap of another type's band gets that gap closed off and everything is packed again (as long as
+    everything still fits). Items of the same type and size are interchangeable, so one already sitting on a
+    slot of its kind keeps it - fewer moves. Returns ({id(item): (c, r)}, unplaced items)."""
     order = {t.key: i for i, t in enumerate(types)}
     group = {t.key: t.group for t in types}
     tries = [pack_order(items, types),
-             sorted(items, key=lambda it: (group.get(it.type, 3), -it.h, -it.area, order.get(it.type, 99), it.r, it.c)),
+             sorted(items, key=lambda it: (group.get(it.type, 3), -it.h, -it.area, order.get(it.type, 99), -it.ilvl,
+                                           it.r, it.c)),
              sorted(items, key=lambda it: (-it.h, -it.area, group.get(it.type, 3), order.get(it.type, 99), it.r, it.c))]
     best = None
     for o in tries:
         slots, left = _first_fit(o, cols, rows, fill)
         if best is None or len(left) < len(best[1]):
-            best = (slots, left)
+            best = (slots, left, o)
         if not left:
             break
-    slots, left = best
+    slots, left, o = best
+    blocked = set()
+    for _ in range(40):
+        bad = intruders(slots, cols, rows, fill)
+        if not bad:
+            break
+        trial = set(blocked)
+        for it, (c, r) in bad:
+            trial.update((cc, rr) for rr in range(r, r + it.h) for cc in range(c, c + it.w))
+        s2, l2 = _first_fit(o, cols, rows, fill, trial)
+        if len(l2) > len(left):
+            break
+        blocked, slots, left = trial, s2, l2
+    # within each type and size: highest item level on the earliest slot (in fill order); items with the
+    # same level are interchangeable, so one already on a slot of its kind keeps it (fewer moves)
+    idx = (lambda c, r: r * cols + c) if fill == "rows" else (lambda c, r: c * rows + r)
     groups: Dict[tuple, list] = {}
     for it, spot in slots:
         groups.setdefault((it.type, it.w, it.h), []).append((it, spot))
     place = {}
     for lst in groups.values():
-        spots = [sp for _, sp in lst]
-        free = set(spots)
-        rest = []
-        for it, _ in lst:
-            here = (it.c, it.r)
-            if here in free:
-                place[id(it)] = here
-                free.discard(here)
-            else:
-                rest.append(it)
-        remaining = [sp for sp in spots if sp in free]
-        for it, sp in zip(rest, remaining):
-            place[id(it)] = sp
+        spots = sorted((sp for _, sp in lst), key=lambda sp: idx(*sp))
+        its = sorted((it for it, _ in lst), key=lambda it: -it.ilvl)
+        k = 0
+        while k < len(its):
+            j = k
+            while j < len(its) and its[j].ilvl == its[k].ilvl:
+                j += 1
+            run, free, rest = its[k:j], set(spots[k:j]), []
+            for it in run:
+                here = (it.c, it.r)
+                if here in free:
+                    place[id(it)] = here
+                    free.discard(here)
+                else:
+                    rest.append(it)
+            for it, sp in zip(rest, [sp for sp in spots[k:j] if sp in free]):
+                place[id(it)] = sp
+            k = j
     return place, left
 
 
@@ -823,6 +925,8 @@ DEFAULTS = {
     "settle_ms": 260,               # wait after typing a search before the screenshot
     "fill": "columns",              # sort direction: "columns" (vertical bands) or "rows" (horizontal)
     "move_ms": 130,                 # pause after each click (start slow; tuned with Dan watching)
+    "sec_per_move": 0.0,            # measured on the last sort, for the plan's time estimate
+    "levels": True,                 # read item levels while scanning (8 more searches) and order by them
     "topmost": True,
     "geom": "",
 }
