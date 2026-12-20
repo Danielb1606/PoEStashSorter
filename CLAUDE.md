@@ -3,9 +3,40 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status
-- Repo created and empty apart from this file and `assets/icon_draft_D1.svg`. Nothing is built yet.
+## Status (v0.1.0, 2026-12-20)
+- Built: Calibrate, Scan (search-based, preview only), the planned-layout preview, Settings (Sort/Kill hotkeys,
+  editable term list, wait per search), D1 icon. Installed at `apps\PoE Stash Sorter\PoEStashSorter.exe`.
+- Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed after the term
+  fixes below, nothing flagged twice, all 220 fit the planned layout.
+- NOT built yet: the real moves (Sort button is disabled). Next step per the brief: show Dan 2-4 options for
+  how Sort runs, then build the move engine and tune timings with Dan watching.
+- Not yet a hub tile: needs an `AppDef` in DansWorkshop `workshop/core.py` (kind `github-exe`,
+  repo `Danielb1606/PoEStashSorter`, asset `PoEStashSorter.exe`, icon `assets/app_poe-stash-sorter.png`) + a hub release.
 - You (Claude Code on the user's PC) build, test and tune it here.
+
+## Files
+- `stashcore.py` - everything testable without Windows: `Shot` (raw BGRA screenshots), `Grid`, frame finding,
+  quad/normal detection, cell reading, search-outline parsing, item assembly, packing planner, settings, hotkeys.
+  Pure Python (no numpy/OpenCV) to keep the exe ~14 MB.
+- `sorter.py` - window, Win32 capture (BitBlt) and input (SendInput, tagged "POES"), hooks, Calibrate, Scan.
+  Data next to the exe in `poe_stash_sorter_data\` (settings.json, errors.txt, last_scan\ = PNG of every
+  search + scan.json - look there first when tuning).
+- `tests/test_sorter.py` (`python tests/test_sorter.py`, needs Pillow) - fixtures are crops of Dan's real D1 tab.
+- `make_icon.py` - renders `assets/icon_draft_D1.svg` with headless Chrome + Cinzel (assets/fonts, OFL) into
+  `sorter.ico` (words dropped at 16-32 px) and the tile picture `assets/app_poe-stash-sorter.png`.
+
+## What we measured on Dan's client (PoE2, 2560x1440 Windowed Fullscreen)
+- Stash grid frame lines at x=20/866, y=166/1012; cells start 3 px in: 840 px = 24 x 35 (quad) or 12 x 70.
+  Inventory 12 x 5 at (1696, 788), 70 px. UI scales with window height (h/1440), inventory anchored right.
+- Cell backgrounds: empty ~black, item navy (~3,3,30), unusable item dark red (~44,2,2). Grid lines run
+  through items, so the background alone can't split neighbouring items.
+- Stash search ("Highlight Items" box, bottom left; Ctrl+F focuses it, Ctrl+V pastes): non-matches turn grey,
+  every match gets a 1-px outline (235,184,121) exactly inside its footprint -> type AND exact footprint.
+- Search syntax: quoted regex works (`|`, `?`, `"."` = everything) but `^`/`$` anchors match NOTHING.
+  The hidden item class is searchable: `"item class: helmets"` is exact. Crest Shields carry their own class
+  ("Crest Shield"). Classes seen on D1: body armours, helmets, gloves, boots, shields, crest shields, quivers,
+  talismans, traps, one/two-hand weapons, belts, rings, amulets, jewels (Ruby/Emerald/Sapphire), currency.
+- Hovering an item shows the class line under its name - handy to identify anything a term misses.
 
 ## Where things live
 - Workshop root: `C:\Users\Dan\Dan's Workshop` (portable — never hard-code AppData paths).
@@ -62,6 +93,14 @@ Graphite-and-gold style matching the Workshop.
 - Real-move tests are approved on the user's **PoE2 D1 tab** (their main dump tab, mostly multi-cell gear).
 - Start with Calibrate → Scan/preview and show the user the result before the first real sort. Tune move timing with the user watching the first real runs.
 
+## Releasing
+Bump `__version__` in `sorter.py`, push to main. `.github/workflows/build.yml` runs the checks, builds,
+runs `--selftest`, and publishes `PoEStashSorter.exe` as release `v<version>` (commit message = release notes,
+written for Dan in plain English).
+
 ## User preferences
 - Show the user 2–4 options (mockups) before each new feature or step; they like distinct, personal-looking styles.
 - Keep the app lightweight.
+
+## History
+- 0.1.0 - Calibrate, search-based Scan and the planned-layout preview (no moves yet).

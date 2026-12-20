@@ -322,7 +322,8 @@ class TypeDef:
 # "." matches everything) but NOT ^ / $ anchors - those match nothing. First match wins, in this order.
 POE2_TYPES = [
     TypeDef("body", "Body armour", '"item class: body armours"', 0, "#b0503c"),
-    TypeDef("shield", "Shields & foci", '"item class: (shields|bucklers|foci)"', 0, "#8a6a3a"),
+    TypeDef("shield", "Shields & foci",
+            '"item class: (crest shields?|shields|bucklers|foci)|crest shield"', 0, "#8a6a3a"),   # Crest Shields show as their own class
     TypeDef("twohand", "Two-hand weapons", '"item class: (two hand|quarterstaves|bows|crossbows|staves)"', 0, "#c0703a"),
     TypeDef("quiver", "Quivers", '"item class: quivers"', 0, "#9a7a4a"),
     TypeDef("onehand", "One-hand weapons",
