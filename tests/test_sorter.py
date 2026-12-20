@@ -1,0 +1,153 @@
+"""Checks for PoE Stash Sorter's logic. Run from the repo root: python tests/test_sorter.py
+The fixtures are crops of Dan's real PoE2 client (2560x1440) on his D1 quad tab:
+d1_empty_search (no search), d1_ring (searched "ring"), d1_a (searched "a"), inventory."""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import stashcore as sc  # noqa: E402
+
+FIX = ROOT / "tests" / "fixtures"
+passed = 0
+
+
+def check(cond, what):
+    global passed
+    if not cond:
+        raise AssertionError(what)
+    passed += 1
+
+
+def shot(name, ox, oy):
+    from PIL import Image
+    im = Image.open(FIX / f"{name}.png").convert("RGB")
+    return sc.Shot.from_rgb(im.width, im.height, im.tobytes(), ox, oy)
+
+
+def test_shot_basics():
+    s = sc.Shot.from_rgb(2, 1, bytes([10, 20, 30, 40, 50, 60]), 100, 200)
+    check(s.px(100, 200) == (10, 20, 30) and s.px(101, 200) == (40, 50, 60), "px reads RGB at screen coords")
+    check(s.px(0, 0) == (0, 0, 0), "outside is black")
+    c = s.crop(101, 200, 5, 5)
+    check((c.w, c.h, c.ox) == (1, 1, 101) and c.px(101, 200) == (40, 50, 60), "crop")
+
+
+def test_grid_maths():
+    g = sc.Grid(23, 169, 35, 24, 24)
+    check(g.span_x(0) == (23, 57) and g.span_x(1) == (58, 92) and g.span_x(23) == (828, 862), "quad columns")
+    check(g.span_y(0) == (169, 203) and g.span_y(23) == (974, 1008), "quad rows")
+    check(g.centre(0, 0) == (40, 186), "cell centre")
+    check(g.rect_centre(0, 0, 2, 3) == (58, 222), "footprint centre")
+    lay = sc.default_layout(2560, 1440)
+    check(lay["inv"] == {"x0": 1696.0, "y0": 788.0, "cell": 70.0, "cols": 12, "rows": 5}, "inventory at 1440p")
+    lay2 = sc.default_layout(1920, 1080)
+    check(abs(lay2["inv"]["cell"] - 52.5) < 1e-9 and abs(lay2["inv"]["x0"] - (1920 - 864 * 0.75)) < 1e-9,
+          "1080p scales from the right edge")
+
+
+def test_frame_and_quad():
+    base = shot("d1_empty_search", 0, 150)
+    fr = sc.find_stash_frame(base, 1.0)
+    check(fr == (20.0, 166.0, 866.0, 1012.0), f"stash frame found: {fr}")
+    check(sc.looks_quad(base, fr), "D1 is a quad tab")
+    g = sc.stash_grid(fr, True)
+    check((g.x0, g.y0, g.cell, g.cols) == (23.0, 169.0, 35.0, 24), f"quad grid: {g}")
+    g12 = sc.stash_grid(fr, False)
+    check(g12.cell == 70.0 and g12.cols == 12, "normal grid")
+
+
+def test_occupancy():
+    base = shot("d1_empty_search", 0, 150)
+    g = sc.Grid(23, 169, 35, 24, 24)
+    occ = sc.occupancy(base, g)
+    full = sum(1 for row in occ for v in row if v != "empty")
+    check(530 <= full <= 545, f"D1 has ~538 occupied cells: {full}")
+    check(occ[0][0] == "navy" and occ[1][0] == "red", "ring cell is navy, unusable helmet is red")
+    check(occ[2][21] == "empty" and occ[7][22] == "empty" and full == 538, "known empty cells")
+    inv = sc.Grid.from_dict(sc.default_layout(2560, 1440)["inv"])
+    io = sc.occupancy(shot("inventory", 1680, 770), inv)
+    rows = ["".join({"empty": ".", "navy": "#", "red": "R", "other": "?"}[v] for v in r) for r in io]
+    check(rows == ["#........RR#", "#........RR#", "#.....#..###", "#........###", "#........###"],
+          f"inventory read: {rows}")
+    check(sc.cell_state(base, g, 0, 0) == "navy", "cell_state")
+
+
+def test_outlines():
+    g = sc.Grid(23, 169, 35, 24, 24)
+    check(sc.outlined_rects(shot("d1_empty_search", 0, 150), g) == [], "no outlines without a search")
+    ring = sc.outlined_rects(shot("d1_ring", 0, 150), g)
+    check(len(ring) == 39, f"39 items match 'ring': {len(ring)}")
+    for r in [(0, 0, 1, 1), (1, 0, 1, 1), (4, 0, 2, 2), (22, 11, 2, 3)]:
+        check(r in ring, f"ring match {r}")
+    a = sc.outlined_rects(shot("d1_a", 0, 150), g)
+    check(len(a) == 220, f"220 items match 'a': {len(a)}")
+    check((2, 0, 2, 4) in a and (13, 0, 2, 3) in a, "big items keep their exact footprint")
+    cells = [(cc, rr) for (c, r, w, h) in a for rr in range(r, r + h) for cc in range(c, c + w)]
+    check(len(cells) == len(set(cells)), "outlined items never overlap")
+
+
+def test_assemble_and_plan():
+    g = sc.Grid(23, 169, 35, 24, 24)
+    occ = sc.occupancy(shot("d1_empty_search", 0, 150), g)
+    ring = sc.outlined_rects(shot("d1_ring", 0, 150), g)
+    a = sc.outlined_rects(shot("d1_a", 0, 150), g)
+    items = sc.assemble(occ, [("ring", ring), ("", a)])
+    check(sum(1 for i in items if i.type == "ring") == 39, "39 rings")
+    check(all(not i.also for i in items if i.type == "ring"), "catch-all doesn't flag")
+    occupied = {(c, r) for r in range(24) for c in range(24) if occ[r][c] != "empty"}
+    covered = {x for i in items for x in i.cells}
+    check(occupied <= covered, "every occupied cell belongs to an item")
+    types = sc.types_from(sc.default_types())
+    plan, left = sc.plan_layout(items, types, 24, 24)
+    check(not left and len(plan) == len(items), "everything fits after sorting")
+    grid = {}
+    for it in items:
+        c, r = plan[id(it)]
+        for rr in range(r, r + it.h):
+            for cc in range(c, c + it.w):
+                check((cc, rr) not in grid, "no overlaps in the plan")
+                grid[(cc, rr)] = it
+    # big gear first: body armour placed before rings in column-major order
+    body = sc.Item(0, 0, 2, 3, "body")
+    ringi = sc.Item(5, 5, 1, 1, "ring")
+    p, _ = sc.plan_layout([ringi, body], types, 12, 12)
+    check(p[id(body)] == (0, 0) and p[id(ringi)] == (0, 3), "biggest first, column by column")
+
+
+def test_assemble_flags_and_leftovers():
+    occ = [["navy", "navy", "empty"], ["navy", "navy", "navy"], ["empty", "empty", "navy"]]
+    items = sc.assemble(occ, [("helmet", [(0, 0, 2, 2)]), ("ring", [(0, 0, 2, 2)])])
+    h = [i for i in items if i.type == "helmet"][0]
+    check(h.also == ["ring"], "second match is flagged, first wins")
+    left = [i for i in items if not i.type]
+    check(len(left) == 1 and (left[0].c, left[0].r, left[0].w, left[0].h) == (2, 1, 1, 2) and not left[0].exact,
+          "un-outlined blob becomes a guessed item")
+
+
+def test_terms_and_settings():
+    s = sc.merge_settings({"game": "poe9", "sort_keys": [{"dev": "key", "vk": 0x75, "mods": []}, "junk"],
+                           "settle_ms": 5})
+    check(s["game"] == "poe2" and len(s["sort_keys"]) == 1 and s["settle_ms"] == 80, "settings cleaned")
+    check(sc.merge_settings({})["kill_keys"] == [] and sc.merge_settings({})["sort_keys"] == [], "hotkeys ship unbound")
+    t = sc.term_list(s)
+    check(t[0].key == "body" and all(x.term.startswith('"^') for x in t), "anchored starter terms")
+    s["types"]["poe2"] = [dict(t[0].__dict__, term='"^x$"')]
+    check([x.term for x in sc.term_list(s)] == ['"^x$"'], "custom list wins")
+    b = sc.make_binding("key", 0x75, ["ctrl"])
+    check(sc.binding_label(b) == "Ctrl+F6", "label")
+    lst, why = sc.add_binding([], b, [b], "kill")
+    check(why and not lst, "same key can't be on both actions")
+    lst, why = sc.add_binding([], sc.make_binding("mouse", "left", []), [], "kill")
+    check(why, "left click refused")
+    check(sc.matches(sc.make_binding("key", 0x75, []), "key", 0x75, {"shift"}), "bare key fires with Shift held")
+    check(sc.game_of(r"C:\Steam\steamapps\common\Path of Exile 2\PathOfExileSteam.exe") == "poe2", "PoE 2 path")
+    check(sc.is_poe_process("PathOfExileSteam.exe") and not sc.is_poe_process("notepad.exe"), "process names")
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok ", name)
+    print(f"all {passed} checks passed")
