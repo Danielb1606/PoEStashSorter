@@ -1,0 +1,32 @@
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+<!-- Draft of the chosen D1 icon. Redraw at full resolution (256px+) keeping this layout. Font: Cinzel 700 (or Fontin SmallCaps look). -->
+<defs>
+<g id="grid">
+<rect x="14" y="14" width="72" height="48" fill="#0b0f26"/>
+<g fill="#1a2150"><rect x="14" y="14" width="12" height="36"/><rect x="26" y="14" width="24" height="36"/><rect x="50" y="14" width="24" height="24"/><rect x="74" y="14" width="12" height="12"/><rect x="74" y="26" width="12" height="12"/><rect x="50" y="38" width="12" height="12"/><rect x="62" y="38" width="12" height="24"/><rect x="74" y="38" width="12" height="12"/><rect x="74" y="50" width="12" height="12"/><rect x="14" y="50" width="24" height="12"/><rect x="38" y="50" width="12" height="12"/><rect x="50" y="50" width="12" height="12"/></g>
+<rect x="26" y="14" width="24" height="36" fill="#3a1418"/>
+<g stroke="#2a3266" stroke-width="0.6"><path d="M26 14V62M38 14V62M50 14V62M62 14V62M74 14V62M14 26H86M14 38H86M14 50H86"/></g>
+<path d="M20 17 L20 41" stroke="#d9dde6" stroke-width="2.6" stroke-linecap="round"/><path d="M16 41 L24 41" stroke="#c9a44c" stroke-width="2.2" stroke-linecap="round"/><path d="M20 42 L20 46" stroke="#6b4a2a" stroke-width="2.4"/><circle cx="20" cy="47.5" r="1.6" fill="#c9a44c"/>
+<path d="M29 22 L35 17 Q38 20.5 41 17 L47 22 L44.5 27 L44 46 L32 46 L31.5 27 Z" fill="#7d8390" stroke="#4a4f5a" stroke-width="0.8"/><path d="M33 30 H43 M33 36 H43" stroke="#4a4f5a" stroke-width="0.8"/>
+<path d="M54 35 Q54 18 62 18 Q70 18 70 35 L66 35 L66 29 L58 29 L58 35 Z" fill="#8a8f99" stroke="#4a4f5a" stroke-width="0.8"/><path d="M58 25 H66" stroke="#2a2d33" stroke-width="1.6"/>
+<circle cx="80" cy="20.5" r="3.6" fill="none" stroke="#e8c76a" stroke-width="1.6"/><circle cx="80" cy="17" r="1.6" fill="#4a7ac9"/>
+<path d="M76 28 Q80 34 84 28" fill="none" stroke="#c9a44c" stroke-width="1"/><circle cx="80" cy="33.5" r="2.3" fill="#4ac96a" stroke="#c9a44c" stroke-width="0.8"/>
+<circle cx="56" cy="44" r="4" fill="#3a6ad0"/><circle cx="54.6" cy="42.6" r="1.3" fill="#a8c8f6"/>
+<rect x="66" y="40" width="4" height="4" fill="#9a8a6a"/><path d="M64 46 Q64 44 66 44 L70 44 Q72 44 72 46 L72 58 Q72 60 70 60 L66 60 Q64 60 64 58 Z" fill="#3a3f4a" stroke="#9aa0aa" stroke-width="0.8"/><rect x="65" y="50" width="6" height="9" rx="1" fill="#c93a3a"/>
+<path d="M80 40 L84 42.5 L84 47.5 L80 50 L76 47.5 L76 42.5 Z" fill="#4ac96a" stroke="#a0f0b0" stroke-width="0.6"/>
+<circle cx="80" cy="56" r="3.6" fill="#c93a3a"/><circle cx="78.8" cy="54.8" r="1.2" fill="#f0a0a0"/>
+<rect x="16" y="53.5" width="20" height="5" rx="2" fill="#7a5a3a"/><rect x="24" y="52.5" width="4" height="7" rx="1" fill="#c9a44c"/>
+<circle cx="44" cy="56" r="3.6" fill="none" stroke="#e8c76a" stroke-width="1.6"/><circle cx="44" cy="52.5" r="1.5" fill="#c94a4a"/>
+<circle cx="56" cy="56" r="4" fill="#4ac96a"/><circle cx="54.6" cy="54.6" r="1.3" fill="#c0f0c8"/>
+</g>
+</defs>
+<rect x="3" y="3" width="94" height="94" rx="5" fill="#120f0b" stroke="#8a6a3a" stroke-width="2.5"/>
+<g transform="translate(0,16) scale(1,0.8)"><use href="#grid"/></g>
+<rect x="13" y="26.5" width="74" height="40" fill="none" stroke="#6a5030" stroke-width="1.5"/>
+<path d="M4 15 Q4 8 10 8 L16 4 L84 4 L90 8 Q96 8 96 15 Q96 22 90 22 L84 26 L16 26 L10 22 Q4 22 4 15 Z" fill="#e6cf8a" stroke="#5a3f14" stroke-width="2"/>
+<path d="M12 10 L18 7 L82 7 L88 10 L88 20 L82 23 L18 23 L12 20 Z" fill="none" stroke="#9a7a3a" stroke-width="0.8"/>
+<g fill="#5a3f14"><circle cx="8" cy="15" r="1.8"/><circle cx="92" cy="15" r="1.8"/></g>
+<text x="50" y="20.5" text-anchor="middle" font-family="Cinzel, Georgia, serif" font-weight="700" font-size="15" fill="#2b1d0a">Stash</text>
+<path d="M14 72 L86 72 L92 83 L86 94 L14 94 L8 83 Z" fill="#c9a44c" stroke="#5a3f14" stroke-width="1.8"/>
+<text x="50" y="89" text-anchor="middle" font-family="Cinzel, Georgia, serif" font-weight="700" font-size="15" fill="#2b1d0a">Sort</text>
+</svg>
