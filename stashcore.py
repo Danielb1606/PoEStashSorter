@@ -237,6 +237,24 @@ def cell_state(shot: Shot, g: Grid, c: int, r: int) -> str:
     return "other"
 
 
+def patch_sample(shot: Shot, step: int = 3) -> List[int]:
+    """A small picture as a flat list of grey levels (every `step` pixels), for 'does it look the same?'."""
+    out = []
+    for y in range(0, shot.h, step):
+        for x in range(0, shot.w, step):
+            b, g_, r = shot.px(shot.ox + x, shot.oy + y)
+            out.append((r + g_ + b) // 3)
+    return out
+
+
+def patch_diff(shot: Shot, ref: Sequence[int], step: int = 3) -> float:
+    """Mean difference (0-255) between a picture and a patch_sample of the same box."""
+    now = patch_sample(shot, step)
+    if len(now) != len(ref) or not ref:
+        return 255.0
+    return sum(abs(a - b) for a, b in zip(now, ref)) / len(ref)
+
+
 def occupancy(shot: Shot, g: Grid) -> List[List[str]]:
     """rows x cols of cell states."""
     return [[cell_state(shot, g, c, r) for c in range(g.cols)] for r in range(g.rows)]
@@ -456,28 +474,254 @@ def pack_order(items: Sequence[Item], types: Sequence[TypeDef]) -> List[Item]:
     return sorted(items, key=key)
 
 
-def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows: int):
-    """Where every item goes: column-major first fit (top to bottom, then left to right) in pack order,
-    so same-type items sit together in vertical bands. Returns ({id(item): (c, r)}, unplaced items)."""
+FILLS = ("columns", "rows")
+
+
+def fit_spot(free, cols, rows, w, h, fill="columns"):
+    """First spot where a w x h item fits. fill="columns": top to bottom, then left to right (types form
+    vertical bands); "rows": left to right, then top to bottom (horizontal bands). `free(c, r)` -> bool."""
+    if fill == "rows":
+        order = ((c, r) for r in range(rows - h + 1) for c in range(cols - w + 1))
+    else:
+        order = ((c, r) for c in range(cols - w + 1) for r in range(rows - h + 1))
+    for c, r in order:
+        if all(free(cc, rr) for rr in range(r, r + h) for cc in range(c, c + w)):
+            return c, r
+    return None
+
+
+def _first_fit(order, cols, rows, fill):
     grid = [[False] * cols for _ in range(rows)]
-    place, left = {}, []
-    for it in pack_order(items, types):
-        spot = None
-        for c in range(cols - it.w + 1):
-            for r in range(rows - it.h + 1):
-                if all(not grid[rr][cc] for rr in range(r, r + it.h) for cc in range(c, c + it.w)):
-                    spot = (c, r)
-                    break
-            if spot:
-                break
+    slots, left = [], []
+    for it in order:
+        spot = fit_spot(lambda c, r: not grid[r][c], cols, rows, it.w, it.h, fill)
         if spot is None:
             left.append(it)
             continue
         for rr in range(spot[1], spot[1] + it.h):
             for cc in range(spot[0], spot[0] + it.w):
                 grid[rr][cc] = True
-        place[id(it)] = spot
+        slots.append((it, spot))
+    return slots, left
+
+
+def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows: int, fill: str = "columns"):
+    """Where every item goes, first fit in pack order (columns or rows, Dan's choice per sort).
+    If a nearly full tab leaves something over, it tries looser orders (size before type inside each group,
+    then simply biggest first) and keeps the first that fits everything.
+    Items of the same type and size are interchangeable, so one already sitting on a slot of its kind keeps
+    it - fewer moves. Returns ({id(item): (c, r)}, unplaced items)."""
+    order = {t.key: i for i, t in enumerate(types)}
+    group = {t.key: t.group for t in types}
+    tries = [pack_order(items, types),
+             sorted(items, key=lambda it: (group.get(it.type, 3), -it.h, -it.area, order.get(it.type, 99), it.r, it.c)),
+             sorted(items, key=lambda it: (-it.h, -it.area, group.get(it.type, 3), order.get(it.type, 99), it.r, it.c))]
+    best = None
+    for o in tries:
+        slots, left = _first_fit(o, cols, rows, fill)
+        if best is None or len(left) < len(best[1]):
+            best = (slots, left)
+        if not left:
+            break
+    slots, left = best
+    groups: Dict[tuple, list] = {}
+    for it, spot in slots:
+        groups.setdefault((it.type, it.w, it.h), []).append((it, spot))
+    place = {}
+    for lst in groups.values():
+        spots = [sp for _, sp in lst]
+        free = set(spots)
+        rest = []
+        for it, _ in lst:
+            here = (it.c, it.r)
+            if here in free:
+                place[id(it)] = here
+                free.discard(here)
+            else:
+                rest.append(it)
+        remaining = [sp for sp in spots if sp in free]
+        for it, sp in zip(rest, remaining):
+            place[id(it)] = sp
     return place, left
+
+
+# ----------------------------------------------------------------------------- planning the moves
+
+class Board:
+    """Which item id sits in each cell (None = empty, -1 = something we must not touch)."""
+
+    def __init__(self, cols: int, rows: int):
+        self.cols, self.rows = cols, rows
+        self.g = [[None] * cols for _ in range(rows)]
+
+    def copy(self) -> "Board":
+        b = Board(self.cols, self.rows)
+        b.g = [row[:] for row in self.g]
+        return b
+
+    def put(self, iid, c, r, w, h):
+        for rr in range(r, r + h):
+            for cc in range(c, c + w):
+                self.g[rr][cc] = iid
+
+    def take(self, iid, c, r, w, h):
+        for rr in range(r, r + h):
+            for cc in range(c, c + w):
+                if self.g[rr][cc] == iid:
+                    self.g[rr][cc] = None
+
+    def inside(self, c, r, w, h) -> bool:
+        return c >= 0 and r >= 0 and c + w <= self.cols and r + h <= self.rows
+
+    def free(self, c, r, w, h, ignore=None) -> bool:
+        return self.inside(c, r, w, h) and all(self.g[rr][cc] in (None, ignore)
+                                               for rr in range(r, r + h) for cc in range(c, c + w))
+
+    def blockers(self, c, r, w, h) -> set:
+        return {self.g[rr][cc] for rr in range(r, r + h) for cc in range(c, c + w)} - {None}
+
+    def fit(self, w, h, fill="columns"):
+        return fit_spot(lambda c, r: self.g[r][c] is None, self.cols, self.rows, w, h, fill)
+
+
+@dataclass
+class Move:
+    kind: str                   # "stash" (stash -> stash), "to_inv" (Ctrl+click into the inventory), "from_inv"
+    iid: int
+    w: int
+    h: int
+    src: Tuple[int, int]
+    dst: Tuple[int, int]        # for to_inv: where we expect the game to put it (it may choose another spot)
+
+
+class Stuck(Exception):
+    pass
+
+
+class Planner:
+    """Works out the next move from the current state, so after any surprise the rest is re-planned
+    from what's really there. Rules: drop only into empty cells (never a swap); park blocking items in
+    the inventory; bring them back as soon as their spot is free."""
+
+    def __init__(self, items: Sequence[Item], targets: Dict[int, Tuple[int, int]], cols: int, rows: int,
+                 inv_busy: Sequence[Sequence[bool]], where: Optional[Dict[int, tuple]] = None):
+        self.items = list(items)
+        self.target = dict(targets)                    # iid -> (c, r); items without one stay where they are
+        self.stash = Board(cols, rows)
+        irows, icols = len(inv_busy), len(inv_busy[0]) if inv_busy else 12
+        self.inv = Board(icols, irows)
+        for r in range(irows):
+            for c in range(icols):
+                if inv_busy[r][c]:
+                    self.inv.g[r][c] = -1
+        self.where = {}
+        for iid, it in enumerate(self.items):
+            loc = (where or {}).get(iid, ("stash", (it.c, it.r)))
+            self.where[iid] = loc
+            (self.stash if loc[0] == "stash" else self.inv).put(iid, *loc[1], it.w, it.h)
+        self.order = sorted(self.target, key=lambda i: (self.target[i][0], self.target[i][1]))
+
+    def copy(self) -> "Planner":
+        p = Planner.__new__(Planner)
+        p.items, p.target, p.order = self.items, self.target, self.order
+        p.stash, p.inv, p.where = self.stash.copy(), self.inv.copy(), dict(self.where)
+        return p
+
+    def pending(self) -> List[int]:
+        return [i for i in self.order if self.where[i] != ("stash", self.target[i])]
+
+    def next_move(self) -> Optional[Move]:
+        pend = self.pending()
+        if not pend:
+            return None
+        it = self.items
+        for i in pend:                                 # parked items go home as soon as their spot is free
+            if self.where[i][0] == "inv" and self.stash.free(*self.target[i], it[i].w, it[i].h):
+                return Move("from_inv", i, it[i].w, it[i].h, self.where[i][1], self.target[i])
+        for i in pend:                                 # any item whose spot is already empty: straight in
+            if self.where[i][0] == "stash" and self.stash.free(*self.target[i], it[i].w, it[i].h, ignore=i):
+                return Move("stash", i, it[i].w, it[i].h, self.where[i][1], self.target[i])
+        # the earliest slot whose blockers can be moved: move one of them somewhere else, biggest first
+        need = {}                                      # cell -> position in the order of the item that needs it
+        for k, i in enumerate(pend):
+            c0, r0 = self.target[i]
+            for r in range(r0, r0 + it[i].h):
+                for c in range(c0, c0 + it[i].w):
+                    need[(c, r)] = k
+        for p in pend[:40]:
+            mv = self._clear_one(p, need)
+            if mv:
+                return mv
+        raise Stuck("there's no room to move things aside - free some inventory space")
+
+    def _clear_one(self, p: int, need: dict) -> Optional[Move]:
+        it = self.items
+        tc, tr = self.target[p]
+        slot = {(c, r) for r in range(tr, tr + it[p].h) for c in range(tc, tc + it[p].w)}
+        cols, rows = self.stash.cols, self.stash.rows
+        for b in sorted(self.stash.blockers(tc, tr, it[p].w, it[p].h) - {p},
+                        key=lambda b: -it[b].w * it[b].h if b >= 0 else 0):
+            if b < 0 or b not in self.target:
+                return None
+            w, h = it[b].w, it[b].h
+            open_ = lambda c, r: self.stash.g[r][c] in (None, b) and (c, r) not in slot
+            spare = fit_spot(lambda c, r: open_(c, r) and (c, r) not in need, cols, rows, w, h)
+            if spare and spare != self.where[b][1]:
+                return Move("stash", b, w, h, self.where[b][1], spare)
+            best = None                                # else the free spot needed latest
+            for r in range(rows - h + 1):
+                for c in range(cols - w + 1):
+                    cells = [(cc, rr) for rr in range(r, r + h) for cc in range(c, c + w)]
+                    if (c, r) != self.where[b][1] and all(open_(*x) for x in cells):
+                        score = min(need.get(x, 10 ** 6) for x in cells)
+                        if best is None or score > best[0]:
+                            best = (score, (c, r))
+            if best and best[0] > need.get((tc, tr), 0):
+                return Move("stash", b, w, h, self.where[b][1], best[1])
+            spot = self.inv.fit(w, h)
+            if spot:
+                return Move("to_inv", b, w, h, self.where[b][1], spot)
+        return None
+
+    def apply(self, mv: Move, actual_dst: Optional[Tuple[int, int]] = None) -> None:
+        it = self.items[mv.iid]
+        dst = actual_dst or mv.dst
+        loc = self.where[mv.iid]
+        (self.stash if loc[0] == "stash" else self.inv).take(mv.iid, *loc[1], it.w, it.h)
+        to_inv = mv.kind == "to_inv"
+        (self.inv if to_inv else self.stash).put(mv.iid, *dst, it.w, it.h)
+        self.where[mv.iid] = ("inv" if to_inv else "stash", dst)
+
+    def simulate(self, limit: int = 5000) -> List[Move]:
+        p, out = self.copy(), []
+        while len(out) < limit:
+            mv = p.next_move()
+            if mv is None:
+                return out
+            p.apply(mv)
+            out.append(mv)
+        raise Stuck("the plan doesn't finish")
+
+
+MOVE_SECONDS = {"stash": 0.75, "to_inv": 0.5, "from_inv": 0.75}
+
+
+def plan_stats(moves: Sequence[Move], items_total: int, speed: float = 1.0) -> dict:
+    """Numbers for the plan screen: moves, items already in place, inventory trips, seconds."""
+    trips, prev = 0, ""
+    for m in moves:
+        if m.kind == "to_inv" and prev != "to_inv":
+            trips += 1
+        prev = m.kind
+    moved = {m.iid for m in moves}
+    secs = sum(MOVE_SECONDS[m.kind] for m in moves) * speed
+    return {"moves": len(moves), "in_place": items_total - len(moved), "trips": trips, "seconds": round(secs)}
+
+
+def describe_move(mv: Move, name: str) -> str:
+    """'Helmet -> column 9, row 4' (1-based, as Dan reads the grid)."""
+    where = "inventory" if mv.kind == "to_inv" else f"column {mv.dst[0] + 1}, row {mv.dst[1] + 1}"
+    return f"{name} \u2192 {where}"
 
 
 # ----------------------------------------------------------------------------- settings + hotkeys
@@ -577,6 +821,8 @@ DEFAULTS = {
     "types": {"poe2": None, "poe1": None},     # None = use the built-in starter list
     "calib": {},                    # "<w>x<h>": {stash frame, inv grid, search, park}
     "settle_ms": 260,               # wait after typing a search before the screenshot
+    "fill": "columns",              # sort direction: "columns" (vertical bands) or "rows" (horizontal)
+    "move_ms": 130,                 # pause after each click (start slow; tuned with Dan watching)
     "topmost": True,
     "geom": "",
 }
@@ -593,6 +839,9 @@ def merge_settings(d) -> dict:
     for k in ("sort_keys", "kill_keys"):
         s[k] = [b for b in s[k] if isinstance(b, dict) and b.get("dev") in ("key", "mouse")][:MAX_KEYS]
     s["settle_ms"] = max(80, min(2000, int(s.get("settle_ms", 260))))
+    s["move_ms"] = max(20, min(1000, int(s.get("move_ms", 60))))
+    if s["fill"] not in FILLS:
+        s["fill"] = "columns"
     return s
 
 

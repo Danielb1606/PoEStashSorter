@@ -125,6 +125,76 @@ def test_assemble_flags_and_leftovers():
           "un-outlined blob becomes a guessed item")
 
 
+def replay(items, targets, inv_busy, moves, cols=24, rows=24):
+    """Play the moves on a fresh board with the game's rules; returns the final positions."""
+    stash = sc.Board(cols, rows)
+    inv = sc.Board(12, 5)
+    for r in range(5):
+        for c in range(12):
+            if inv_busy[r][c]:
+                inv.g[r][c] = -1
+    where = {}
+    for i, it in enumerate(items):
+        stash.put(i, it.c, it.r, it.w, it.h)
+        where[i] = ("stash", (it.c, it.r))
+    for m in moves:
+        it = items[m.iid]
+        check(where[m.iid] == ("stash" if m.kind != "from_inv" else "inv", m.src), "move starts where the item is")
+        (stash if where[m.iid][0] == "stash" else inv).take(m.iid, *m.src, it.w, it.h)
+        board = inv if m.kind == "to_inv" else stash
+        check(board.free(*m.dst, it.w, it.h), f"drop only into empty cells: {m}")
+        board.put(m.iid, *m.dst, it.w, it.h)
+        where[m.iid] = ("inv" if m.kind == "to_inv" else "stash", m.dst)
+    return where
+
+
+def test_move_planner_on_d1():
+    g = sc.Grid(23, 169, 35, 24, 24)
+    occ = sc.occupancy(shot("d1_empty_search", 0, 150), g)
+    a = sc.outlined_rects(shot("d1_a", 0, 150), g)
+    ring = sc.outlined_rects(shot("d1_ring", 0, 150), g)
+    items = sc.assemble(occ, [("ring", ring), ("helmet", [x for x in a if x[2:] == (2, 2)][:20]), ("", a)])
+    types = sc.types_from(sc.default_types())
+    busy = [[ch != "." for ch in row] for row in ["#........RR#", "#........RR#", "#.....#..###", "#........###",
+                                                   "#........###"]]
+    for fill in sc.FILLS:
+        place, left = sc.plan_layout(items, types, 24, 24, fill)
+        check(not left, f"{fill}: all fit")
+        targets = {i: place[id(it)] for i, it in enumerate(items)}
+        moves = sc.Planner(items, targets, 24, 24, busy).simulate()
+        end = replay(items, targets, busy, moves)
+        check(all(end[i] == ("stash", targets[i]) for i in targets), f"{fill}: ends exactly at the plan")
+        st = sc.plan_stats(moves, len(items))
+        check(st["moves"] >= 100 and st["trips"] >= 1, f"{fill}: stats {st}")
+        # sorting the sorted tab again: nothing to do
+        after = [sc.Item(*targets[i], it.w, it.h, it.type) for i, it in enumerate(items)]
+        p2, _ = sc.plan_layout(after, types, 24, 24, fill)
+        t2 = {i: p2[id(x)] for i, x in enumerate(after)}
+        check(sc.Planner(after, t2, 24, 24, busy).simulate() == [], f"{fill}: a sorted tab needs no moves")
+    full = [[True] * 12 for _ in range(5)]
+    place, _ = sc.plan_layout(items, types, 24, 24, "columns")
+    try:
+        sc.Planner(items, {i: place[id(it)] for i, it in enumerate(items)}, 24, 24, full).simulate()
+        check(False, "a full inventory must be refused")
+    except sc.Stuck:
+        check(True, "full inventory refused")
+
+
+def test_fill_directions():
+    types = sc.types_from(sc.default_types())
+    a, b = sc.Item(5, 5, 1, 1, "ring"), sc.Item(6, 6, 1, 1, "ring")
+    p, _ = sc.plan_layout([a, b], types, 4, 4, "columns")
+    check(sorted(p.values()) == [(0, 0), (0, 1)], "columns fill downwards")
+    p, _ = sc.plan_layout([a, b], types, 4, 4, "rows")
+    check(sorted(p.values()) == [(0, 0), (1, 0)], "rows fill across")
+    x = sc.Item(0, 1, 1, 1, "ring")
+    y = sc.Item(3, 3, 1, 1, "ring")
+    p, _ = sc.plan_layout([y, x], types, 4, 4, "columns")
+    check(p[id(x)] == (0, 1), "an identical item already on a slot keeps it")
+    mv = sc.Move("stash", 0, 2, 2, (5, 5), (8, 3))
+    check(sc.describe_move(mv, "Helmet") == "Helmet \u2192 column 9, row 4", "move text is 1-based")
+
+
 def test_terms_and_settings():
     s = sc.merge_settings({"game": "poe9", "sort_keys": [{"dev": "key", "vk": 0x75, "mods": []}, "junk"],
                            "settle_ms": 5})

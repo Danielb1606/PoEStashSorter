@@ -3,15 +3,21 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status (v0.1.0, 2026-12-20)
-- Built: Calibrate, Scan (search-based, preview only), the planned-layout preview, Settings (Sort/Kill hotkeys,
-  editable term list, wait per search), D1 icon. Installed at `apps\PoE Stash Sorter\PoEStashSorter.exe`.
-- Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed after the term
-  fixes below, nothing flagged twice, all 220 fit the planned layout.
-- NOT built yet: the real moves (Sort button is disabled). Next step per the brief: show Dan 2-4 options for
-  how Sort runs, then build the move engine and tune timings with Dan watching.
-- Not yet a hub tile: needs an `AppDef` in DansWorkshop `workshop/core.py` (kind `github-exe`,
-  repo `Danielb1606/PoEStashSorter`, asset `PoEStashSorter.exe`, icon `assets/app_poe-stash-sorter.png`) + a hub release.
+## Status (v0.2.0, 2026-12-20)
+- Built: Calibrate, Scan (search-based), the planned-layout preview, Settings (Sort/Kill hotkeys, editable term
+  list, wait per search, pause between clicks), D1 icon. Hub tile since hub 1.7.0.
+- Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed, all fit.
+- v0.2.0 adds **Sort** (real moves) - NOT yet run on the real game. First run must be with Dan watching on D1;
+  then tune `move_ms` (Settings → Pause between clicks, starts at 130 ms) and the drop offset if needed.
+- Sort UI (Dan picked "D then C" from the mockups): Sort → scan if older than 10 min → **plan screen** (items to
+  move / already in place / inventory trips / estimate, Now + After grids, Columns/Rows toggle, pre-flight
+  checks: stash open, planner found room, kill key set, cursor check calibrated) → Start (or Sort hotkey again)
+  → window shrinks to a **slim bar** in the gap between stash and inventory (count, item type, "about 0:38 left",
+  kill key) → finish screen with "Show before / after" (same two grids) - or on a stop the bar turns red with the
+  reason and the full window returns with a red card: reason + "Now: Helmet → column 9, row 4".
+- **Fill direction** (Dan: "sort horizontally or vertically depending on how I feel"): `settings["fill"]` =
+  "columns" (types form vertical bands, top-to-bottom then left-to-right) or "rows" (horizontal bands).
+  Toggle on the main preview and on the plan screen; saved.
 - You (Claude Code on the user's PC) build, test and tune it here.
 
 ## Files
@@ -66,6 +72,24 @@ This file records every decision made with the user while designing it. Follow i
 - Wait for the game to confirm each move; tune timings on the real client.
 - Refuse to start unless the inventory has room for at least one of the largest items.
 
+As built (v0.2.0, `stashcore.Planner` + `sorter._sort`):
+- Layout: first fit in pack order; on a nearly full tab, falls back to looser orders (size before type inside a
+  group, then biggest first) so nothing is left over. Identical items (same type and size) already on a slot of
+  their kind keep it.
+- Moves are always **pick (click) + drop (click) into cells checked empty right before** - never a swap. Order:
+  parked items go home first; then any item whose spot is free; else move what blocks the earliest slot - into
+  stash cells no waiting item needs, else the free stash spot needed latest, else the inventory.
+  D1 simulation: ~273-298 moves, 8-16 inventory trips, ~3.5 min estimated.
+- Drop point = target footprint centre, +0.25 cell on even sides (same cell under round- or floor-snapping).
+- Every click point is checked to be inside the stash or inventory grid rectangle, else it stops.
+- After each drop the mouse parks on the "Stash" title; it polls the cells until the item shows at the target
+  and the old cells are empty (0.9 s). If not: compares the park spot with the calibration picture
+  (`park_ref`) - something on the cursor → stop with "An item may still be on your cursor"; else looks again
+  (1.2 s) and gives up after 2 such misses.
+- Before starting: the live stash must match the scan cell for cell, else "the tab changed - press Rescan".
+- Simplification vs the brief: a mismatch does not run a full rescan + re-plan mid-sort; it stops and Sort
+  (which rescans) carries on from the real state.
+
 ## Safety (non-negotiable)
 - Kill key stops instantly. Also stop if the PoE window loses focus or any verification fails.
 - **Never release an item outside the stash or inventory grid** (no dropping items on the floor — Hardcore account).
@@ -103,4 +127,5 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.2.0 - Sort: plan screen, slim bar, verified moves, Columns/Rows fill.
 - 0.1.0 - Calibrate, search-based Scan and the planned-layout preview (no moves yet).
