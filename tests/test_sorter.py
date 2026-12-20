@@ -131,7 +131,8 @@ def test_terms_and_settings():
     check(s["game"] == "poe2" and len(s["sort_keys"]) == 1 and s["settle_ms"] == 80, "settings cleaned")
     check(sc.merge_settings({})["kill_keys"] == [] and sc.merge_settings({})["sort_keys"] == [], "hotkeys ship unbound")
     t = sc.term_list(s)
-    check(t[0].key == "body" and all(x.term.startswith('"^') for x in t), "anchored starter terms")
+    check(t[0].key == "body" and all(x.term.startswith('"item class: ') for x in t)
+          and not any("^" in x.term or "$" in x.term for x in t), "item-class starter terms, no anchors")
     s["types"]["poe2"] = [dict(t[0].__dict__, term='"^x$"')]
     check([x.term for x in sc.term_list(s)] == ['"^x$"'], "custom list wins")
     b = sc.make_binding("key", 0x75, ["ctrl"])

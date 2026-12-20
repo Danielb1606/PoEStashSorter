@@ -317,28 +317,28 @@ class TypeDef:
     colour: str         # preview colour
 
 
-# PoE2 tooltips show the item class under the name ("Body Armour", "Helmet", ...), and the stash search
-# matches it. Terms are quoted regex anchored to a whole line where possible so "ring" doesn't hit
-# "Searing" or a mod. First match wins, in this order. Validated / tuned on Dan's D1 tab.
+# Each term searches PoE2's hidden "Item Class" property, e.g. "item class: helmets": exact, so "ring" can't
+# hit "Searing" or a mod. Tested on Dan's D1 tab (Dec 2026): the search takes quoted regex (alternation, ?,
+# "." matches everything) but NOT ^ / $ anchors - those match nothing. First match wins, in this order.
 POE2_TYPES = [
-    TypeDef("body", "Body armour", '"^body armours?$"', 0, "#b0503c"),
-    TypeDef("shield", "Shields & foci", '"^(shields?|bucklers?|foci|focus)$"', 0, "#8a6a3a"),
-    TypeDef("twohand", "Two-hand weapons",
-            '"^(two hand (swords?|axes?|maces?)|quarterstaff|quarterstaves|staff|staves|bows?|crossbows?)$"',
-            0, "#c0703a"),
-    TypeDef("quiver", "Quivers", '"^quivers?$"', 0, "#9a7a4a"),
+    TypeDef("body", "Body armour", '"item class: body armours"', 0, "#b0503c"),
+    TypeDef("shield", "Shields & foci", '"item class: (shields|bucklers|foci)"', 0, "#8a6a3a"),
+    TypeDef("twohand", "Two-hand weapons", '"item class: (two hand|quarterstaves|bows|crossbows|staves)"', 0, "#c0703a"),
+    TypeDef("quiver", "Quivers", '"item class: quivers"', 0, "#9a7a4a"),
     TypeDef("onehand", "One-hand weapons",
-            '"^(one hand (swords?|axes?|maces?)|wands?|sceptres?|spears?|flails?|claws?|daggers?)$"', 0, "#d09040"),
-    TypeDef("helmet", "Helmets", '"^helmets?$"', 1, "#5a7ab0"),
-    TypeDef("gloves", "Gloves", '"^gloves$"', 1, "#4a9a9a"),
-    TypeDef("boots", "Boots", '"^boots$"', 1, "#6a5ab0"),
-    TypeDef("belt", "Belts", '"^belts?$"', 2, "#8a7a5a"),
-    TypeDef("flask", "Flasks", '"^(life|mana) flasks?$"', 2, "#c04040"),
-    TypeDef("charm", "Charms", '"^charms?$"', 2, "#a0a040"),
-    TypeDef("ring", "Rings", '"^rings?$"', 2, "#e0c040"),
-    TypeDef("amulet", "Amulets", '"^amulets?$"', 2, "#e09040"),
-    TypeDef("jewel", "Jewels", '"^jewels?$"', 2, "#40c070"),
-    TypeDef("currency", "Currency", '"^stackable currency$"', 2, "#c0b090"),
+            '"item class: (one hand|wands|sceptres|spears|flails|claws|daggers)"', 0, "#d09040"),
+    TypeDef("talisman", "Talismans", '"item class: talismans"', 0, "#b08a5a"),
+    TypeDef("trap", "Traps", '"item class: traps"', 0, "#7a8a6a"),
+    TypeDef("helmet", "Helmets", '"item class: helmets"', 1, "#5a7ab0"),
+    TypeDef("gloves", "Gloves", '"item class: gloves"', 1, "#4a9a9a"),
+    TypeDef("boots", "Boots", '"item class: boots"', 1, "#6a5ab0"),
+    TypeDef("belt", "Belts", '"item class: belts"', 2, "#8a7a5a"),
+    TypeDef("flask", "Flasks", '"item class: (life|mana) flasks"', 2, "#c04040"),
+    TypeDef("charm", "Charms", '"item class: charms"', 2, "#a0a040"),
+    TypeDef("ring", "Rings", '"item class: rings"', 2, "#e0c040"),
+    TypeDef("amulet", "Amulets", '"item class: amulets"', 2, "#e09040"),
+    TypeDef("jewel", "Jewels", '"item class: jewels"', 2, "#40c070"),
+    TypeDef("currency", "Currency", '"item class: stackable currency"', 2, "#c0b090"),
 ]
 UNKNOWN_COLOUR = "#555a62"
 
@@ -445,13 +445,13 @@ def type_counts(items: Iterable[Item]) -> Dict[str, int]:
 # ----------------------------------------------------------------------------- planning the layout
 
 def pack_order(items: Sequence[Item], types: Sequence[TypeDef]) -> List[Item]:
-    """Biggest footprints first (by packing group), grouped by type inside each group."""
+    """Packing groups in order (big gear, 2x2 armour, the rest), then by type, biggest items first."""
     order = {t.key: i for i, t in enumerate(types)}
     group = {t.key: t.group for t in types}
 
     def key(it: Item):
-        g = group.get(it.type, 3)
-        return (g, -max(it.h, it.w) if g == 0 else 0, order.get(it.type, 99), -it.area, -it.h, it.r, it.c)
+        # grouped by type (Dan: "grouped by item type"); tallest/biggest first inside each type
+        return (group.get(it.type, 3), order.get(it.type, 99), -it.h, -it.area, it.r, it.c)
     return sorted(items, key=key)
 
 

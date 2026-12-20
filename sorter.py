@@ -518,6 +518,7 @@ class SorterApp:
 
     def build_main(self):
         self.settings_open = False
+        self._drawn = None
         self.clear()
         w = self.wrap
         head = tk.Frame(w, bg=BG)
@@ -635,8 +636,8 @@ class SorterApp:
         tk.Label(th, text=f"Search terms ({'PoE 2' if self.s['game'] == 'poe2' else 'PoE 1'})", font=FB,
                  fg=TEXT, bg=BG).pack(side="left")
         self.button(th, "Starter list", self.reset_terms, small=True).pack(side="right")
-        tk.Label(w, text="Typed into the stash search, top to bottom; first match wins. Quoted regex, "
-                         "anchored with ^ $ so \"ring\" can't hit \"Searing\".", font=FS, fg=MUTED, bg=BG,
+        tk.Label(w, text="Typed into the stash search, top to bottom; first match wins. \"item class: …\" "
+                         "matches the item's class exactly. Quoted regex works, but not ^ or $.", font=FS, fg=MUTED, bg=BG,
                  anchor="w", justify="left", wraplength=380).pack(fill="x", pady=(2, 6))
         self.term_vars = []
         box = tk.Frame(w, bg=BG)
@@ -794,7 +795,10 @@ class SorterApp:
         for v, b in self.view_btns.items():
             on = v == self.view
             b.configure(fg="#1a1610" if on else MUTED, bg=GOLD if on else CARD)
-        self.draw_preview()
+        key = (id(self.scan), self.view)
+        if key != getattr(self, "_drawn", None):          # redraw only when the scan or view changes
+            self._drawn = key
+            self.draw_preview()
 
     def draw_preview(self):
         cv = self.canvas
@@ -1046,8 +1050,9 @@ class SorterApp:
         self.render()
         threading.Thread(target=self._scan, daemon=True).start()
 
-    def search(self, text, g, settle) -> sc.Shot:
-        """Type `text` into the stash search (Ctrl+F, select all, paste) and return a stable screenshot."""
+    def search(self, text, g, settle):
+        """Type `text` into the stash search (Ctrl+F, select all, paste). Returns (screenshot, outlined rects)
+        once two screenshots in a row agree."""
         if not clipboard_set(text):
             raise Stopped("couldn't use the clipboard")
         self.guard()
@@ -1067,8 +1072,7 @@ class SorterApp:
                 break
             prev = rects
             time.sleep(0.08)
-        shot._rects = prev
-        return shot
+        return shot, prev
 
     def clear_search(self):
         self.guard()
@@ -1118,11 +1122,11 @@ class SorterApp:
             matches, all_rects = [], []
             for i, t in enumerate(types, 1):
                 self.ui.put(("status", (f"Searching {i}/{len(types)}: {t.name}…", GOLD_HI)))
-                shot = self.search(t.term, g, settle)
-                matches.append((t.key, shot._rects))
-                all_rects.extend(shot._rects)
+                shot, rects = self.search(t.term, g, settle)
+                matches.append((t.key, rects))
+                all_rects.extend(rects)
                 pics[f"{i:02d}_{t.key}"] = shot
-                if i == 1 and not shot._rects and not self.search_took(base, shot, g, occ):
+                if i == 1 and not rects and not self.search_took(base, shot, g, occ):
                     raise Stopped("the search box didn't respond to Ctrl+F")
             # footprints for anything no term outlined: a catch-all search
             owned = {(cc, rr) for (c, r, w, h) in all_rects for rr in range(r, r + h) for cc in range(c, c + w)}
@@ -1130,10 +1134,10 @@ class SorterApp:
             if missing:
                 self.ui.put(("status", ("Measuring the items no term caught…", GOLD_HI)))
                 for k, term in enumerate(('"."', "e", "a", "o")):
-                    shot = self.search(term, g, settle)
+                    shot, rects = self.search(term, g, settle)
                     pics[f"{len(types) + 1 + k:02d}_any_{sc.safe_name(term) or 'dot'}"] = shot
-                    matches.append(("", shot._rects))
-                    for (c, r, w, h) in shot._rects:
+                    matches.append(("", rects))
+                    for (c, r, w, h) in rects:
                         owned.update((cc, rr) for rr in range(r, r + h) for cc in range(c, c + w))
                     missing = [p for p in missing if p not in owned]
                     if not missing:
