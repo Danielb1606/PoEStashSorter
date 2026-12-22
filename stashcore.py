@@ -933,6 +933,34 @@ class Planner:
         raise Stuck("the plan doesn't finish")
 
 
+def reads_like(occ, board: Board) -> bool:
+    """Does a reading of a grid show exactly the full and empty cells we expect everywhere? If not, something
+    is covering part of it (an item's info popup, usually) or the game hasn't caught up yet."""
+    return all((v != "empty") == (board.g[r][c] is not None) for r, row in enumerate(occ) for c, v in enumerate(row))
+
+
+def watch_landed(read, src, dst, timeout, now, sleep, grace: float = 0.35):
+    """Wait until a move shows on screen. `read()` -> (src_occ, dst_occ, clear); `src` cells must be empty and
+    `dst` cells full. A picture is trusted at once only if `clear` (the whole grid reads as expected): right
+    after a drop, the item's info popup can hide cells or make them look full. If the rest never reads as
+    expected, the move is accepted after `grace` s, but the picture isn't kept.
+    Returns (landed, src_occ, dst_occ), the pictures None unless they can be reused."""
+    end, since = now() + timeout, None
+    while True:
+        socc, docc, clear = read()
+        if all(docc[r][c] != "empty" for c, r in dst) and all(socc[r][c] == "empty" for c, r in src):
+            if clear:
+                return True, socc, docc
+            since = now() if since is None else since
+            if now() - since >= grace:
+                return True, None, None
+        else:
+            since = None
+        if now() > end and since is None:
+            return False, None, None
+        sleep(0.025)
+
+
 MOVE_SECONDS = {"stash": 0.75, "to_inv": 0.5, "from_inv": 0.75}
 
 

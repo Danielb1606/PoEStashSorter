@@ -20,7 +20,7 @@ from pathlib import Path
 
 import stashcore as sc
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 APP = "PoE Stash Sorter"
 IS_WIN = sys.platform == "win32"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -1652,6 +1652,7 @@ class SorterApp:
         wait = self.s["move_ms"] / 1000
         t0 = time.time()
         done, cur, holding, retries = 0, "", False, 0
+        planner = None
         try:
             if not self.bring_poe_front():
                 raise Stopped("couldn't bring Path of Exile to the front")
@@ -1701,8 +1702,15 @@ class SorterApp:
                 # the spot must really be empty before we pick anything up (no swaps, ever)
                 docc = self.seen.pop(id(dst_g), None) or self.read_occ(dst_g)
                 own = set(it_cells(mv.src, it)) if src_g is dst_g else set()
-                if any(docc[r][c] != "empty" for c, r in it_cells(mv.dst, it) if (c, r) not in own):
-                    raise Stopped("the spot it was going to isn't empty", cur)
+                need = [x for x in it_cells(mv.dst, it) if x not in own]
+                t_look = time.time()                     # nothing is held yet, so it's safe to look again
+                while any(docc[r][c] != "empty" for c, r in need):
+                    if time.time() - t_look > 1.5:
+                        self.save_stop_picture(dst_g)
+                        raise Stopped("the spot it was going to isn't empty", cur)
+                    self.guard()
+                    time.sleep(0.05)
+                    docc = self.read_occ(dst_g)
                 self.guard()
                 click(int(cx + src_pt[0]), int(cy + src_pt[1]))
                 holding = True
@@ -1712,7 +1720,10 @@ class SorterApp:
                 time.sleep(wait)
                 self.guard()
                 move_mouse(*park)
-                ok = self.wait_landed(src_g, dst_g, mv, it)
+                expect = planner.copy()
+                expect.apply(mv)
+                boards = {id(g): expect.stash, id(inv): expect.inv}
+                ok = self.wait_landed(src_g, dst_g, mv, it, boards)
                 if ok:
                     holding = False
                 else:
@@ -1723,7 +1734,7 @@ class SorterApp:
                     if retries > 2:
                         raise Stopped("moves kept failing to check out", cur)
                     time.sleep(0.4)                      # maybe the game was slow: look again, then go on
-                    if not self.wait_landed(src_g, dst_g, mv, it, timeout=1.2):
+                    if not self.wait_landed(src_g, dst_g, mv, it, boards, timeout=1.2):
                         raise Stopped("the item didn't land where planned", cur)
                 planner.apply(mv)
                 done += 1
@@ -1752,11 +1763,12 @@ class SorterApp:
         except Stopped as e:
             extra = ("An item may still be on your cursor - click it back into the stash." if holding else
                      f"{done} moves were made. Press Sort to scan again and carry on.")
+            extra += self.parked_note(planner)
             self.after_stop(scan, done)
             self.ui.put(("stopped", (str(e), e.move or cur, extra)))
         except sc.Stuck as e:
             self.after_stop(scan, done)
-            self.ui.put(("stopped", (str(e), cur, f"{done} moves were made.")))
+            self.ui.put(("stopped", (str(e), cur, f"{done} moves were made." + self.parked_note(planner))))
         except Exception:
             log_error("sort")
             self.after_stop(scan, done)
@@ -1769,22 +1781,36 @@ class SorterApp:
         if done:
             scan["t"] = 0                                # the tab changed: Sort rescans first
 
-    def wait_landed(self, src_g, dst_g, mv, it, timeout=0.9) -> bool:
-        """Poll until the target cells are filled and the old cells (that aren't also target) are empty."""
-        end = time.time() + timeout
-        dst = {(c, r) for r in range(mv.dst[1], mv.dst[1] + it.h) for c in range(mv.dst[0], mv.dst[0] + it.w)}
-        src = {(c, r) for r in range(mv.src[1], mv.src[1] + it.h) for c in range(mv.src[0], mv.src[0] + it.w)}
+    def wait_landed(self, src_g, dst_g, mv, it, boards, timeout=0.9) -> bool:
+        """Poll until the target cells are filled and the old cells (that aren't also target) are empty.
+        `boards`: what each grid should look like after the move, by id(grid)."""
+        dst, src = set(it_cells(mv.dst, it)), set(it_cells(mv.src, it))
         if src_g is dst_g:
             src -= dst
-        while True:
+
+        def read():
             docc = self.read_occ(dst_g)
             socc = docc if src_g is dst_g else self.read_occ(src_g)
-            if all(docc[r][c] != "empty" for c, r in dst) and all(socc[r][c] == "empty" for c, r in src):
-                self.seen = {id(dst_g): docc, id(src_g): socc}     # fresh look, reused by the next move
-                return True
-            if time.time() > end:
-                return False
-            time.sleep(0.025)
+            return socc, docc, all(sc.reads_like(o, boards[id(x)]) for o, x in ((docc, dst_g), (socc, src_g)))
+        ok, socc, docc = sc.watch_landed(read, src, dst, timeout, time.time, time.sleep)
+        self.seen = {id(dst_g): docc, id(src_g): socc} if docc else {}     # a clear look is reused by the next move
+        return ok
+
+    def save_stop_picture(self, g):
+        """Keep what the sorter saw when it stopped (last_scan, stopped.png), for finding out why."""
+        try:
+            LAST.mkdir(parents=True, exist_ok=True)
+            write_png(self.grab_client(*g.bbox()), LAST / "stopped.png")
+        except Exception:
+            log_error("stop picture")
+
+    @staticmethod
+    def parked_note(planner) -> str:
+        n = sum(1 for w in planner.where.values() if w[0] == "inv") if planner else 0
+        if not n:
+            return ""
+        return (f"\n{n} stash item{'s are' if n != 1 else ' is'} still in your inventory - put "
+                f"{'them' if n != 1 else 'it'} back in the tab before you sort again.")
 
     def close(self):
         self.stop.set()

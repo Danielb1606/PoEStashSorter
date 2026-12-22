@@ -3,7 +3,7 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status (v0.4.0, 2026-12-23)
+## Status (v0.4.1, 2026-12-23)
 - Built: Calibrate, Scan (search-based), the planned-layout preview, Settings (Sort/Kill hotkeys, editable term
   list, wait per search, pause between clicks), D1 icon. Hub tile since hub 1.7.0.
 - Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed, all fit.
@@ -96,6 +96,10 @@ As built (v0.2.0, `stashcore.Planner` + `sorter._sort`):
   and the old cells are empty (0.9 s). If not: compares the park spot with the calibration picture
   (`park_ref`) - something on the cursor → stop with "An item may still be on your cursor"; else looks again
   (1.2 s) and gives up after 2 such misses.
+- A picture is only reused for the next move if the WHOLE grid reads as expected (`watch_landed`, `reads_like`): an
+  item's info popup lingers after a drop and makes cells look full (or empty). If the next spot looks taken, it looks
+  again for 1.5 s (nothing is held then) and only then stops, saving `last_scan\stopped.png`.
+- A stop also says how many stash items are still parked in the inventory (a rescan only sees the stash).
 - Before starting: the live stash must match the scan cell for cell, else "the tab changed - press Rescan".
 - Simplification vs the brief: a mismatch does not run a full rescan + re-plan mid-sort; it stops and Sort
   (which rescans) carries on from the real state.
@@ -137,6 +141,7 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.4.1 - Fix: stopped with "the spot it was going to isn't empty" although it was (popup in a reused picture).
 - 0.4.0 - Straight lanes: every type is one solid block, no rings or belts filling gaps between other types.
 - 0.3.1 - Fix: Rescan on the plan screen froze the app (everything greyed out). The UI message loop now survives any error, and a busy state with no worker clears itself.
 - 0.3.0 - No more stray items inside another type's band; item level order; faster moves.

@@ -253,6 +253,38 @@ def test_straight_lanes():
     check(len({place[id(it)][0] for it in items if it.type == "belt"}) == 1, "belts in one straight column")
 
 
+def test_popup_after_a_drop():
+    """Dan's stop on 2026-12-23: the picture taken as an item landed was reused for the next move, while the
+    item's info popup still covered the next spot, so an empty spot looked full (v0.4.0)."""
+    board = sc.Board(4, 4)
+    board.put(0, 0, 2, 2, 2)                             # expected after the move (0,0) -> (0,2)
+    good = [["navy" if board.g[r][c] is not None else "empty" for c in range(4)] for r in range(4)]
+    popup = [row[:] for row in good]
+    popup[1][2] = popup[1][3] = "other"                  # the popup over two empty cells
+    early = [["navy" if r < 2 and c < 2 else "empty" for c in range(4)] for r in range(4)]
+    check(sc.reads_like(good, board) and not sc.reads_like(popup, board), "a covered cell is noticed")
+    src, dst = {(0, 0), (1, 0), (0, 1), (1, 1)}, {(0, 2), (1, 2), (0, 3), (1, 3)}
+
+    def play(frames, timeout=0.9):
+        clock = [0.0]
+
+        def read():
+            f = next(fr for until, fr in frames if clock[0] < until)
+            return f, f, sc.reads_like(f, board)
+
+        def sleep(s):
+            clock[0] += s
+        return sc.watch_landed(read, src, dst, timeout, lambda: clock[0], sleep) + (clock[0],)
+    ok, _, seen, t = play([(0.1, popup), (99, good)])
+    check(ok and seen == good and t >= 0.1, "waits for the popup to go before keeping the picture")
+    ok, _, seen, t = play([(99, popup)])
+    check(ok and seen is None and 0.3 < t < 0.5, "a cell that never reads right: move accepted, picture not kept")
+    ok, _, seen, t = play([(99, early)])
+    check(not ok and seen is None and t >= 0.9, "an item that never lands is a failed move")
+    ok, _, seen, t = play([(0.5, early), (99, good)])
+    check(ok and seen == good, "a slow game is waited for")
+
+
 def test_terms_and_settings():
     s = sc.merge_settings({"game": "poe9", "sort_keys": [{"dev": "key", "vk": 0x75, "mods": []}, "junk"],
                            "settle_ms": 5})
