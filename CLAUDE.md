@@ -3,7 +3,7 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status (v0.3.0, 2026-12-20)
+## Status (v0.4.0, 2026-12-23)
 - Built: Calibrate, Scan (search-based), the planned-layout preview, Settings (Sort/Kill hotkeys, editable term
   list, wait per search, pause between clicks), D1 icon. Hub tile since hub 1.7.0.
 - Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed, all fit.
@@ -81,7 +81,9 @@ This file records every decision made with the user while designing it. Follow i
 - Refuse to start unless the inventory has room for at least one of the largest items.
 
 As built (v0.2.0, `stashcore.Planner` + `sorter._sort`):
-- Layout: first fit in pack order; on a nearly full tab, falls back to looser orders (size before type inside a
+- Layout (v0.4.0): `lane_layout` (columns: 2-wide lanes, one solid block per type, only continues in the lane next door)
+  or `shelf_layout` (rows: one shelf per item height). Types never fill each other's gaps. Only if the tab is too full for
+  that, `_gap_layout` (the old way): first fit in pack order; on a nearly full tab, falls back to looser orders (size before type inside a
   group, then biggest first) so nothing is left over. Identical items (same type and size) already on a slot of
   their kind keep it.
 - Moves are always **pick (click) + drop (click) into cells checked empty right before** - never a swap. Order:
@@ -135,6 +137,7 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.4.0 - Straight lanes: every type is one solid block, no rings or belts filling gaps between other types.
 - 0.3.1 - Fix: Rescan on the plan screen froze the app (everything greyed out). The UI message loop now survives any error, and a busy state with no worker clears itself.
 - 0.3.0 - No more stray items inside another type's band; item level order; faster moves.
 - 0.2.0 - Sort: plan screen, slim bar, verified moves, Columns/Rows fill.

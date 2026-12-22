@@ -585,13 +585,131 @@ def intruders(slots, cols, rows, fill="columns") -> List[Tuple[Item, Tuple[int, 
     return out
 
 
-def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows: int, fill: str = "columns"):
-    """Where every item goes, first fit in pack order (columns or rows, Dan's choice per sort).
-    If a nearly full tab leaves something over, it tries looser orders (size before type inside each group,
-    then simply biggest first) and keeps the first that fits everything. Then it tidies: an item that landed
-    alone in a gap of another type's band gets that gap closed off and everything is packed again (as long as
-    everything still fits). Items of the same type and size are interchangeable, so one already sitting on a
-    slot of its kind keeps it - fewer moves. Returns ({id(item): (c, r)}, unplaced items)."""
+LANE = 2                        # lanes are 2 cells wide: every PoE item is 1 or 2 wide
+
+
+def _fill_lane(items, cap):
+    """Stack one type's items in a lane `cap` cells tall: 2-wide items first, 1-wide ones below them in two
+    side-by-side columns. Returns ([(item, dc, dr)], height used, items that didn't fit)."""
+    put, rest, y = [], [], 0
+    for it in items:
+        if it.w == 2:
+            if y + it.h <= cap:
+                put.append((it, 0, y))
+                y += it.h
+            else:
+                rest.append(it)
+    ends = [y, y]
+    for it in items:
+        if it.w == 1:
+            k = 0 if ends[0] + it.h <= cap else 1
+            if ends[k] + it.h <= cap:
+                put.append((it, k, ends[k]))
+                ends[k] += it.h
+            else:
+                rest.append(it)
+    return put, max(ends), rest
+
+
+def _pack_bins(sizes, big, bins, cap):
+    """Put blocks (key -> height) into at most `bins` lanes, at most two `big` ones (types that also fill
+    whole lanes of their own, next door) per lane. Returns lists of keys, or None."""
+    keys = sorted(sizes, key=lambda k: (-sizes[k], k))
+    lanes, budget = [], [20000]
+
+    def go(i):
+        if i == len(keys):
+            return True
+        budget[0] -= 1
+        if budget[0] < 0:
+            return False
+        k = keys[i]
+        used = [sum(sizes[x] for x in ln) for ln in lanes]
+        tried = set()
+        for j in sorted(range(len(lanes)), key=lambda j: (-used[j], j)):    # tightest lane first
+            if used[j] + sizes[k] > cap or (k in big and sum(x in big for x in lanes[j]) >= 2):
+                continue
+            sig = (used[j], sum(x in big for x in lanes[j]))
+            if sig in tried:
+                continue
+            tried.add(sig)
+            lanes[j].append(k)
+            if go(i + 1):
+                return True
+            lanes[j].pop()
+        if len(lanes) < bins:
+            lanes.append([k])
+            if go(i + 1):
+                return True
+            lanes.pop()
+        return False
+    return lanes if go(0) else None
+
+
+def lane_layout(items, types, cols, rows):
+    """Straight vertical lanes: each type is one solid block. A type only continues in the next lane when it
+    is taller than the tab, and types never fill each other's gaps. None if the tab is too full for that."""
+    if any(it.w > LANE or it.h > rows for it in items):
+        return None
+    n_lanes = cols // LANE
+    order = {t.key: i for i, t in enumerate(types)}
+    by: Dict[int, list] = {}
+    for it in pack_order(items, types):
+        by.setdefault(order.get(it.type, 99), []).append(it)
+    full, tail, height = {}, {}, {}
+    for k, lst in by.items():
+        full[k] = []
+        while True:
+            put, h, rest = _fill_lane(lst, rows)
+            if not rest:
+                break
+            full[k].append(put)
+            lst = rest
+        while h > 1:                                   # shortest block that still holds the last lot
+            p2, h2, r2 = _fill_lane(lst, h - 1)
+            if r2:
+                break
+            put, h = p2, h2
+        tail[k], height[k] = put, h
+    big = {k for k in full if full[k]}
+    room = n_lanes - sum(len(v) for v in full.values())
+    if room < 0:
+        return None
+    bins = _pack_bins(height, big, room, rows)
+    if bins is None:
+        return None
+    lanes = []                                         # each lane: [(placed items, start row)]
+    for ln in sorted(bins, key=min):
+        # a block that carries on from the lane next door starts at the top, level with it
+        ln = sorted(ln, key=lambda k: (k not in big, k))
+        bigs = [k for k in ln if k in big]
+        mixed, y = [], 0
+        for k in ln:
+            mixed.append((tail[k], y))
+            y += height[k]
+        before = [[(p, 0)] for p in full[bigs[0]]] if bigs else []
+        after = [[(p, 0)] for p in full[bigs[1]]] if len(bigs) > 1 else []
+        lanes += before + [mixed] + after
+    return [(it, (i * LANE + dc, y + dr)) for i, ln in enumerate(lanes) for put, y in ln for it, dc, dr in put]
+
+
+def shelf_layout(items, types, cols, rows):
+    """Straight horizontal shelves for the "rows" fill: one shelf per item height, types side by side.
+    None if it doesn't fit."""
+    order = {t.key: i for i, t in enumerate(types)}
+    out, y, x, h = [], 0, 0, 0
+    for it in sorted(items, key=lambda it: (-it.h, order.get(it.type, 99), -it.w, -it.ilvl, it.r, it.c)):
+        if it.h != h or x + it.w > cols:
+            y, x, h = y + h, 0, it.h
+        if y + h > rows or it.w > cols:
+            return None
+        out.append((it, (x, y)))
+        x += it.w
+    return out
+
+
+def _gap_layout(items, types, cols, rows, fill):
+    """Fallback for a tab too full for straight lanes: first fit into any gap."""
     order = {t.key: i for i, t in enumerate(types)}
     group = {t.key: t.group for t in types}
     tries = [pack_order(items, types),
@@ -618,6 +736,16 @@ def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows
         if len(l2) > len(left):
             break
         blocked, slots, left = trial, s2, l2
+    return slots, left
+
+
+def plan_layout(items: Sequence[Item], types: Sequence[TypeDef], cols: int, rows: int, fill: str = "columns"):
+    """Where every item goes: one straight block per type (lanes for "columns", shelves for "rows"). Only when
+    the tab is too full for that does it fall back to filling gaps. The slots depend only on what's in the tab,
+    not on where it is, so a sorted tab stays put. Returns ({id(item): (c, r)}, unplaced items)."""
+    slots, left = (shelf_layout if fill == "rows" else lane_layout)(items, types, cols, rows), []
+    if slots is None:
+        slots, left = _gap_layout(items, types, cols, rows, fill)
     # within each type and size: highest item level on the earliest slot (in fill order); items with the
     # same level are interchangeable, so one already on a slot of its kind keeps it (fewer moves)
     idx = (lambda c, r: r * cols + c) if fill == "rows" else (lambda c, r: c * rows + r)

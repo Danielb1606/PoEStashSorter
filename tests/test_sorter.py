@@ -184,13 +184,13 @@ def test_fill_directions():
     types = sc.types_from(sc.default_types())
     a, b = sc.Item(5, 5, 1, 1, "ring"), sc.Item(6, 6, 1, 1, "ring")
     p, _ = sc.plan_layout([a, b], types, 4, 4, "columns")
-    check(sorted(p.values()) == [(0, 0), (0, 1)], "columns fill downwards")
+    check(sorted(p.values()) == [(0, 0), (1, 0)], "a lane holds 1-wide items two across")
     p, _ = sc.plan_layout([a, b], types, 4, 4, "rows")
     check(sorted(p.values()) == [(0, 0), (1, 0)], "rows fill across")
-    x = sc.Item(0, 1, 1, 1, "ring")
+    x = sc.Item(1, 0, 1, 1, "ring")
     y = sc.Item(3, 3, 1, 1, "ring")
     p, _ = sc.plan_layout([y, x], types, 4, 4, "columns")
-    check(p[id(x)] == (0, 1), "an identical item already on a slot keeps it")
+    check(p[id(x)] == (1, 0), "an identical item already on a slot keeps it")
     mv = sc.Move("stash", 0, 2, 2, (5, 5), (8, 3))
     check(sc.describe_move(mv, "Helmet") == "Helmet \u2192 column 9, row 4", "move text is 1-based")
 
@@ -218,6 +218,39 @@ def test_levels_and_bands():
     check([sp for _, sp in bad] == [(0, 3)], f"ring in the weapon band found {bad}")
     wrap = [(sc.Item(0, 0, 1, 1, "ring"), (0, 3)), (sc.Item(0, 0, 1, 1, "ring"), (1, 0))]
     check(sc.intruders(wrap, 4, 4, "columns") == [], "a band wrapping to the next column is one band")
+
+
+def test_straight_lanes():
+    """Dan's D1 on 2026-12-23: rings and belts were filling gaps in other types' columns (v0.3.1)."""
+    d1 = [("amulet", 1, 1, 32), ("ring", 1, 1, 26), ("helmet", 2, 2, 16), ("gloves", 2, 2, 12), ("boots", 2, 2, 12),
+          ("currency", 1, 1, 9), ("twohand", 2, 4, 8), ("shield", 2, 3, 7), ("trap", 2, 2, 7), ("belt", 2, 1, 7),
+          ("talisman", 2, 2, 7), ("body", 2, 3, 6), ("onehand", 1, 3, 5), ("onehand", 2, 3, 4), ("twohand", 1, 4, 3),
+          ("jewel", 1, 1, 3), ("quiver", 2, 3, 3), ("onehand", 1, 4, 1), ("shield", 2, 2, 1)]
+    types = sc.types_from(sc.default_types())
+    items = [sc.Item(0, 0, w, h, t, ilvl=60 + k % 20) for t, w, h, n in d1 for k in range(n)]
+    for fill in sc.FILLS:
+        place, left = sc.plan_layout(items, types, 24, 24, fill)
+        check(not left and len(place) == len(items), f"{fill}: all of D1 fits")
+        cells = {}
+        for it in items:
+            c, r = place[id(it)]
+            for x in sc.Item(c, r, it.w, it.h).cells:
+                check(x not in cells and max(x) < 24, "no overlaps, inside the tab")
+                cells[x] = it.type
+        slots = [(it, place[id(it)]) for it in items]
+        if fill == "columns":
+            check(sc.intruders(slots, 24, 24, fill) == [], "no item cut off from its type")
+        else:       # a shelf holds one item height, and each type is one unbroken run along it
+            run = [(it.h, it.type) for it, _ in sorted(slots, key=lambda s: (s[1][1], s[1][0]))]
+            check(sum(x != y for x, y in zip(run, run[1:])) + 1 == len(set(run)), "one run per type and height")
+        after = [sc.Item(*place[id(it)], it.w, it.h, it.type, ilvl=it.ilvl) for it in items]
+        again, _ = sc.plan_layout(after, types, 24, 24, fill)
+        check(all(again[id(x)] == (x.c, x.r) for x in after), f"{fill}: a sorted tab stays put")
+    place, _ = sc.plan_layout(items, types, 24, 24, "columns")
+    for t in ("helmet", "gloves", "boots", "belt", "trap", "talisman", "body"):
+        got = [place[id(it)] for it in items if it.type == t]
+        check(all(c % 2 == 0 for c, _ in got), f"{t}: whole lanes only")
+    check(len({place[id(it)][0] for it in items if it.type == "belt"}) == 1, "belts in one straight column")
 
 
 def test_terms_and_settings():

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import stashcore as sc
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 APP = "PoE Stash Sorter"
 IS_WIN = sys.platform == "win32"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
