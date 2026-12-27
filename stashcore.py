@@ -388,6 +388,7 @@ class Item:
     also: List[str] = field(default_factory=list)   # other types that matched too (flag)
     exact: bool = True              # footprint seen as an outline (False = guessed from the background)
     ilvl: int = 0                   # item level read with the level searches (0 = none / unknown)
+    tab: int = 0                    # which tab of a tab set it's in (always 0 when sorting the open tab)
 
     @property
     def cells(self) -> List[Tuple[int, int]]:
@@ -399,7 +400,7 @@ class Item:
 
     def to_dict(self) -> dict:
         return {"c": self.c, "r": self.r, "w": self.w, "h": self.h, "type": self.type, "also": self.also,
-                "exact": self.exact, "ilvl": self.ilvl}
+                "exact": self.exact, "ilvl": self.ilvl, "tab": self.tab}
 
 
 def assemble(occ: List[List[str]], matches: Sequence[Tuple[str, List[Tuple[int, int, int, int]]]]) -> List[Item]:
@@ -816,7 +817,7 @@ class Board:
 
 @dataclass
 class Move:
-    kind: str                   # "stash" (stash -> stash), "to_inv" (Ctrl+click into the inventory), "from_inv"
+    kind: str                   # "stash" (stash -> stash), "to_inv", "from_inv", or "tab" (open tab dst[0])
     iid: int
     w: int
     h: int
@@ -961,7 +962,7 @@ def watch_landed(read, src, dst, timeout, now, sleep, grace: float = 0.35):
         sleep(0.025)
 
 
-MOVE_SECONDS = {"stash": 0.75, "to_inv": 0.5, "from_inv": 0.75}
+MOVE_SECONDS = {"stash": 0.75, "to_inv": 0.5, "from_inv": 0.75, "tab": 1.2}
 
 
 def plan_stats(moves: Sequence[Move], items_total: int, speed: float = 1.0) -> dict:
@@ -971,7 +972,7 @@ def plan_stats(moves: Sequence[Move], items_total: int, speed: float = 1.0) -> d
         if m.kind == "to_inv" and prev != "to_inv":
             trips += 1
         prev = m.kind
-    moved = {m.iid for m in moves}
+    moved = {m.iid for m in moves if m.iid >= 0}
     secs = sum(MOVE_SECONDS[m.kind] for m in moves) * speed
     return {"moves": len(moves), "in_place": items_total - len(moved), "trips": trips, "seconds": round(secs)}
 
@@ -1085,6 +1086,8 @@ DEFAULTS = {
     "levels": True,                 # read item levels while scanning (8 more searches) and order by them
     "topmost": True,
     "geom": "",
+    "sets": [],                     # tab sets: [{"id", "name", "game", "tabs": [picture of each tab's row]}]
+    "active": "",                   # id of the set that Scan/Sort work on; "" = the tab that's open
 }
 
 

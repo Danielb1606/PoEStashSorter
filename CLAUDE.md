@@ -3,7 +3,9 @@
 A Windows app for **Dan's Workshop** that auto-sorts a Path of Exile stash tab **by item type, in place**.
 This file records every decision made with the user while designing it. Follow it; ask the user before changing any decision.
 
-## Status (v0.4.1, 2026-12-23)
+## Status (v0.5.0, 2026-12-28)
+- **Tab sets (v0.5.0)**: sort several tabs as one. NOT yet run on the real game - only on a pretend game made from
+  Dan's screenshot. First real run: Scan on Spare1 + Spare2, Dan checks the plan, then Start with him watching.
 - Built: Calibrate, Scan (search-based), the planned-layout preview, Settings (Sort/Kill hotkeys, editable term
   list, wait per search, pause between clicks), D1 icon. Hub tile since hub 1.7.0.
 - Validated on Dan's PoE2 D1 tab (quad, 220 items): every footprint exact, every item typed, all fit.
@@ -28,7 +30,23 @@ This file records every decision made with the user while designing it. Follow i
   Toggle on the main preview and on the plan screen; saved.
 - You (Claude Code on the user's PC) build, test and tune it here.
 
+## Tab sets (Dan, 2026-12-28)
+- Dan: sort "Spare1" and "Spare2" "as one tab", all body armours in one tab, same rules as the normal sort, a separate
+  setting next to it, switching tabs by clicking the list to the right of the stash. "Whatever seems natural" for
+  which type goes where. Must work for any tabs he picks, so another league or stash just needs the tabs picked again.
+- Main screen: "Sort: Open tab | <set> | + Tabs". Scan/Sort and the Sort hotkey act on whatever is selected.
+- Picker: photographs the tab list, Dan clicks rows. A tab is remembered by a picture of its row (icon, name, colour)
+  plus pictures of its look-alikes (`not`), never by position; `find_tab` scrolls the list if it isn't on show.
+  The open tab's row is drawn lighter, so the picker opens its neighbour for a moment to see it normally.
+- Tab list at 2560x1440: rows 31.44 px apart from y=123.3, x 917..1061; the open tab has a reddish arrow at x 891..915.
+- `plan_tabs`: every type whole in one tab, fewest items changing tab; splits a type only if nothing else fits (the plan
+  screen says which). Items without a seen outline stay in their tab.
+- `TabPlanner`: items change tabs through the inventory in batches; on arrival they go to their spot or any free space
+  (tidied later). A tab is only clicked with an empty cursor, and before any drop the arrow must be at the right row
+  and the tab must look exactly as expected.
+
 ## Files
+- `stashtabs.py` - tab sets: the tab list on screen, which type goes in which tab, moves across tabs. Pure Python.
 - `stashcore.py` - everything testable without Windows: `Shot` (raw BGRA screenshots), `Grid`, frame finding,
   quad/normal detection, cell reading, search-outline parsing, item assembly, packing planner, settings, hotkeys.
   Pure Python (no numpy/OpenCV) to keep the exe ~14 MB.
@@ -63,7 +81,7 @@ This file records every decision made with the user while designing it. Follow i
 - The user plays at **2560×1440**. Use Windowed Fullscreen.
 
 ## What "sort" means
-- **Tidy one tab in place, grouped by item type.** Not routing to other tabs.
+- **Tidy one tab in place, grouped by item type**, or a chosen set of tabs as if they were one (v0.5.0).
 - Packing order: biggest footprints first (body armour, shields, two-handers), then 2×2 (helmets, gloves, boots), then the rest (belts, flasks, rings, amulets, jewels, currency, etc.), so the result packs tight with no stranded large items.
 - Normal (12×12) and quad (24×24) tabs.
 
@@ -129,6 +147,7 @@ Graphite-and-gold style matching the Workshop.
 
 ## Testing
 - Real-move tests are approved on the user's **PoE2 D1 tab** (their main dump tab, mostly multi-cell gear).
+- Spare1 + Spare2 (the tab-set sort Dan asked for): Dan starts it himself from the plan screen.
 - Start with Calibrate → Scan/preview and show the user the result before the first real sort. Tune move timing with the user watching the first real runs.
 
 ## Releasing
@@ -141,6 +160,7 @@ written for Dan in plain English).
 - Keep the app lightweight.
 
 ## History
+- 0.5.0 - Tab sets: sort several tabs as one big tab. Fix: the picture kept after a stop was never saved.
 - 0.4.1 - Fix: stopped with "the spot it was going to isn't empty" although it was (popup in a reused picture).
 - 0.4.0 - Straight lanes: every type is one solid block, no rings or belts filling gaps between other types.
 - 0.3.1 - Fix: Rescan on the plan screen froze the app (everything greyed out). The UI message loop now survives any error, and a busy state with no worker clears itself.

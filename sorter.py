@@ -1,9 +1,9 @@
-"""PoE Stash Sorter - tidies one Path of Exile stash tab in place, grouped by item type.
+"""PoE Stash Sorter - tidies a Path of Exile stash tab, or several tabs as one, grouped by item type.
 
-v0.1: Calibrate + Scan (preview). Scan never moves anything: it reads the tab, then types each
-search term into the stash's "Highlight Items" box (Ctrl+F, paste) and reads which items light up.
-Sorting (the real moves) comes after Dan has checked the preview on his D1 tab.
+Scan never moves anything: it reads the tab, then types each search term into the stash's "Highlight Items"
+box (Ctrl+F, paste) and reads which items light up. Sort plans first, then moves items one checked move at a time.
 """
+import base64
 import ctypes
 import json
 import os
@@ -19,8 +19,9 @@ from ctypes import wintypes
 from pathlib import Path
 
 import stashcore as sc
+import stashtabs as st
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 APP = "PoE Stash Sorter"
 IS_WIN = sys.platform == "win32"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -65,8 +66,8 @@ def log_error(where: str) -> None:
         pass
 
 
-def write_png(path: Path, shot: "sc.Shot") -> None:
-    """Small PNG writer (no Pillow in the app). Used for the last-scan pictures."""
+def png_bytes(shot: "sc.Shot") -> bytes:
+    """Small PNG writer (no Pillow in the app)."""
     raw = bytearray()
     w = shot.w
     for y in range(shot.h):
@@ -77,9 +78,13 @@ def write_png(path: Path, shot: "sc.Shot") -> None:
 
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, shot.h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 3)) + chunk(b"IEND", b""))
+
+
+def write_png(path: Path, shot: "sc.Shot") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, shot.h, 8, 2, 0, 0, 0))
-                     + chunk(b"IDAT", zlib.compress(bytes(raw), 3)) + chunk(b"IEND", b""))
+    path.write_bytes(png_bytes(shot))
 
 
 # ----------------------------------------------------------------------------- Windows bits
@@ -297,6 +302,16 @@ def click(x: int, y: int, ctrl: bool = False) -> None:
         _u32.SendInput(1, ctypes.byref(_key(SC["ctrl"], True)), ctypes.sizeof(INPUT))
 
 
+def wheel(x: int, y: int, notches: int) -> None:
+    """Move there and turn the mouse wheel (positive = up)."""
+    move_mouse(x, y)
+    time.sleep(0.02)
+    i = INPUT()
+    i.type = 0
+    i.u.mi = MOUSEINPUT(0, 0, (notches * 120) & 0xFFFFFFFF, 0x0800, 0, OUR_TAG)
+    _u32.SendInput(1, ctypes.byref(i), ctypes.sizeof(INPUT))
+
+
 def clipboard_get():
     """Text on the clipboard (None if it holds something else / nothing)."""
     if not _u32.OpenClipboard(None):
@@ -482,6 +497,7 @@ class Hooks(threading.Thread):
 class SorterApp:
     def __init__(self):
         self.s = sc.merge_settings(load_json(SETTINGS, {}))
+        self.s["sets"] = st.clean_sets(self.s["sets"])
         self.admin = is_admin()
         self.ui: "queue.Queue" = queue.Queue()       # (what, arg) for the Tk thread
         self.capturing = ""
@@ -496,7 +512,8 @@ class SorterApp:
         self.scan = None                             # last scan result
         self.view = "after"
         self.settings_open = False
-        self.mode = "main"                           # main | plan | bar | done | settings
+        self.mode = "main"                           # main | plan | bar | done | settings | pick
+        self.pick = None                             # the tab picker's state while it's open
         self.stop_info = None                        # (why, move, extra) after a stopped sort
         self.after_scan = ""                         # "plan" = show the plan when the scan finishes
         self.inv_busy = None                         # inventory cells in use, from the last look
@@ -594,11 +611,81 @@ class SorterApp:
             cv.create_rectangle(c * size + 1, r * size + 1, (c + it.w) * size - 1, (r + it.h) * size - 1,
                                 fill=t.colour if t else sc.UNKNOWN_COLOUR, outline="#0c0d10")
 
+    def draw_tabs(self, cv, w, h, items, spots, sizes, types):
+        """Several mini stashes on one canvas. spots: (tab, (c, r)) or None per item."""
+        n, gap = len(sizes), 8
+        if n == 1:
+            return self.draw_grid(cv, w, items, [p and p[1] for p in spots], sizes[0], types)
+        cv.delete("all")
+        cols = min(range(1, n + 1), key=lambda c: (-min((w - gap * (c - 1)) / c, (h - gap * (-(-n // c) - 1)) / -(-n // c)), c))
+        rows = -(-n // cols)
+        side = min((w - gap * (cols - 1)) / cols, (h - gap * (rows - 1)) / rows)
+        x0 = (w - side * cols - gap * (cols - 1)) / 2
+        y0 = (h - side * rows - gap * (rows - 1)) / 2
+        at = [(x0 + (t % cols) * (side + gap), y0 + (t // cols) * (side + gap)) for t in range(n)]
+        for x, y in at:
+            cv.create_rectangle(x, y, x + side, y + side, fill="#121418", outline=LINE)
+        for it, spot in zip(items, spots):
+            if not spot:
+                continue
+            t, (c, r) = spot
+            (x, y), k = at[t], side / sizes[t]
+            ty = types.get(it.type)
+            m = 1 if k * it.w > 6 else 0.5
+            cv.create_rectangle(x + c * k + m, y + r * k + m, x + (c + it.w) * k - m, y + (r + it.h) * k - m,
+                                fill=ty.colour if ty else sc.UNKNOWN_COLOUR, outline="#0c0d10")
+
+    def pic_image(self, pic, cut=0):
+        """A tab's saved picture as a Tk image (kept alive on self)."""
+        im = tk.PhotoImage(data=base64.b64encode(png_bytes(st.pic_shot(pic))))
+        self._pics.append(im)
+        return im
+
+    # ---------------------------------------------------------------- what to sort: the open tab, or a tab set
+    def sets(self):
+        return [d for d in self.s["sets"] if d["game"] == self.s["game"]]
+
+    def active(self):
+        """The chosen tab set, or None for the tab that's open."""
+        return next((d for d in self.sets() if d["id"] == self.s["active"]), None)
+
+    def set_active(self, sid):
+        if self.busy or sid == self.s["active"]:
+            return
+        self.s["active"] = sid
+        self.save()
+        self.scan = None                             # another tab: the old scan says nothing about it
+        self.build_main()
+
+    def build_what(self):
+        """The "what to sort" row on the main screen."""
+        c = self.card()
+        top = tk.Frame(c, bg=CARD)
+        top.pack(fill="x")
+        tk.Label(top, text="Sort", font=FS, fg=MUTED, bg=CARD).pack(side="left", padx=(0, 8))
+        cur = self.active()
+        self.segmented(top, [("", "Open tab")] + [(d["id"], d["name"]) for d in self.sets()],
+                       cur["id"] if cur else "", self.set_active).pack(side="left")
+        if len(self.sets()) < st.MAX_SETS:
+            self.button(c if len(self.sets()) > 1 else top, "+ Tabs", lambda: self.open_picker(None), small=True
+                        ).pack(side="right", anchor="e")
+        if cur:
+            row = tk.Frame(c, bg=CARD)
+            row.pack(fill="x", pady=(8, 0))
+            for i, t in enumerate(cur["tabs"][:4]):
+                tk.Label(row, image=self.pic_image(t), bg=LINE, bd=1).grid(row=i // 2, column=i % 2, padx=(0, 6), pady=(0, 4))
+            self.button(row, "Edit", lambda: self.open_picker(cur), small=True).grid(row=0, column=2, sticky="e")
+            more = f" (+{len(cur['tabs']) - 4} more)" if len(cur["tabs"]) > 4 else ""
+            tk.Label(c, text=("Sorted as one big tab: every type stays whole in one of them." if len(cur["tabs"]) > 1
+                              else "It opens this tab by itself.") + more,
+                     font=FS, fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+
     def build_main(self):
         self.mode = "main"
         self.settings_open = False
         self._drawn = None
         self.clear()
+        self._pics = []
         self.root.geometry("")
         w = self.wrap
         self.header()
@@ -639,6 +726,7 @@ class SorterApp:
                 self.cal_btn = self.button(row, "Calibrate", self.calibrate, small=True)
                 self.cal_btn.pack(side="right", anchor="n")
 
+        self.build_what()
         pv = self.card()
         top = tk.Frame(pv, bg=CARD)
         top.pack(fill="x")
@@ -724,16 +812,10 @@ class SorterApp:
         self.fill_toggle(grids).pack(anchor="w", pady=(0, 8))
         row = tk.Frame(grids, bg=CARD)
         row.pack()
-        types = {t.key: t for t in scan["types"]}
         items = scan["items"]
-        for label, spots in (("Now", [(it.c, it.r) for it in items]),
-                             ("After", [scan["plan"].get(id(it)) for it in items])):
-            col = tk.Frame(row, bg=CARD)
-            col.pack(side="left", padx=4)
-            cv = tk.Canvas(col, width=172, height=172, bg="#101216", highlightthickness=0)
-            cv.pack()
-            self.draw_grid(cv, 172, items, spots, scan["cols"], types)
-            tk.Label(col, text=label, font=FS, fg=MUTED, bg=CARD).pack()
+        self.two_grids(row, scan["types"], items, scan["sizes"],
+                       (("Now", [(it.tab, (it.c, it.r)) for it in items]),
+                        ("After", [scan["plan"].get(id(it)) for it in items])))
 
         pre = self.card()
         tk.Label(pre, text="Before it starts", font=FB, fg=TEXT, bg=CARD, anchor="w").pack(fill="x")
@@ -753,6 +835,19 @@ class SorterApp:
                                  "shrinks to a small bar between your stash and inventory.", font=FS, fg=MUTED,
                  bg=BG, anchor="w", justify="left", wraplength=380).pack(fill="x", pady=(10, 0))
         self.render()
+
+    def two_grids(self, row, types, items, sizes, pair):
+        """Now / After (or Before / After): side by side for one tab, one above the other for several."""
+        types = {t.key: t for t in types}
+        n = len(sizes)
+        w, h = (172, 172) if n == 1 else (360, 172 if n == 2 else 114 if n == 3 else 172)
+        for label, spots in pair:
+            col = tk.Frame(row, bg=CARD)
+            col.pack(side="left" if n == 1 else "top", padx=4, pady=(0, 0 if n == 1 else 4))
+            cv = tk.Canvas(col, width=w, height=h, bg="#101216" if n == 1 else CARD, highlightthickness=0)
+            cv.pack()
+            self.draw_tabs(cv, w, h, items, spots, sizes, types)
+            tk.Label(col, text=label, font=FS, fg=MUTED, bg=CARD).pack()
 
     def rescan_for_plan(self):
         self.after_scan = "plan"
@@ -832,6 +927,7 @@ class SorterApp:
             self.leave_bar()
 
     def leave_bar(self):
+        self.root.attributes("-topmost", self.s["topmost"])
         self.wrap.configure(bg=BG, padx=16, pady=14)
         self.build_main()
 
@@ -842,7 +938,7 @@ class SorterApp:
         self.mode = "done"
         self.clear()
         self.root.geometry("")
-        self.header("Tab sorted", "", game_toggle=False)
+        self.header("Tabs sorted" if len(info["sizes"]) > 1 else "Tab sorted", "", game_toggle=False)
         c = self.card(pady=(12, 0))
         row = tk.Frame(c, bg=CARD)
         row.pack(fill="x")
@@ -867,15 +963,197 @@ class SorterApp:
             x.destroy()
         row = tk.Frame(g, bg=CARD)
         row.pack()
-        types = {t.key: t for t in info["types"]}
-        for label, spots in (("Before", info["before"]), ("After", info["after"])):
-            col = tk.Frame(row, bg=CARD)
-            col.pack(side="left", padx=4)
-            cv = tk.Canvas(col, width=172, height=172, bg="#101216", highlightthickness=0)
-            cv.pack()
-            self.draw_grid(cv, 172, info["items"], spots, info["cols"], types)
-            tk.Label(col, text=label, font=FS, fg=MUTED, bg=CARD).pack()
+        self.two_grids(row, info["types"], info["items"], info["sizes"],
+                       (("Before", info["before"]), ("After", info["after"])))
         g.pack(fill="x", pady=(10, 0), before=btns)
+
+    # ---------------------------------------------------------------- picking the tabs of a set
+    def open_picker(self, d):
+        """Photograph the game's tab list, then let Dan click the tabs that belong together."""
+        if self.busy:
+            return
+        if not self.calib() or not self.ready["poe"][0]:
+            self.set_status("Open the game with your stash showing and press Calibrate first.", AMBER)
+            return
+        self.pick = {"id": d["id"] if d else "", "name": d["name"] if d else f"Tabs {len(self.sets()) + 1}",
+                     "tabs": [dict(t) for t in d["tabs"]] if d else [], "rows": [], "shot": None, "msg": ""}
+        self.look_at_tabs()
+
+    def look_at_tabs(self):
+        if self.busy:
+            return
+        if self.pick.get("var"):
+            self.pick["name"] = self.pick["var"].get()
+        self.busy = "pick"
+        self.stop.clear()
+        self.set_status("Looking at the tab list…", GOLD_HI)
+        self.run_worker(self._look_at_tabs)
+
+    def _look_at_tabs(self):
+        try:
+            cal = self.calib()
+            if not self.bring_poe_front():
+                raise Stopped("couldn't bring Path of Exile to the front")
+            self.keep_clear_of_grid(cal, tabs=True)
+            self.park_clean(cal)
+            s = self.client[3] / sc.REF_H
+            shot = self.tab_list(s)
+            tops = st.row_tops(shot, s)
+            ay = st.arrow_y(shot, s)
+            if not tops or ay is None:
+                raise Stopped("can't see the tab list - open your stash and the list to the right of it")
+            k = min(range(len(tops)), key=lambda i: abs(tops[i] + st.ROW_H * s / 2 - ay))
+            # the open tab is drawn lighter: open its neighbour for a moment to see how it normally looks
+            nb = k + 1 if k + 1 < len(tops) else k - 1
+            self.click_row(tops[nb], s)
+            self.move_to_park(cal)
+            time.sleep(0.5)
+            other = self.tab_list(s)
+            self.click_row(tops[k], s)
+            self.move_to_park(cal)
+            plain = st.with_rows_from(shot, other, tops[k], s)       # the list with no row highlighted
+            rows = []
+            for i, y in enumerate(tops):
+                try:
+                    rows.append((y, st.remember_tab(plain, tops, i, s)))
+                except st.TabError:
+                    continue
+            self.ui.put(("tab_list", {"shot": plain, "rows": rows, "s": s}))
+        except (Stopped, st.TabError) as e:
+            self.ui.put(("tab_list", {"error": str(e)}))
+        except Exception:
+            log_error("tab list")
+            self.ui.put(("tab_list", {"error": "something went wrong - see poe_stash_sorter_data\\errors.txt"}))
+        self.ui.put(("done", None))
+
+    def got_tab_list(self, d):
+        if not self.pick:
+            return
+        self.pick["msg"] = d.get("error", "")
+        if "shot" in d:
+            self.pick.update(shot=d["shot"], rows=d["rows"], s=d["s"])
+            # the same tabs again, freshly photographed, so the ticks show in the new picture
+            for i, t in enumerate(self.pick["tabs"]):
+                v = sorted(((st.pic_likeness(t, p), n) for n, (_, p) in enumerate(d["rows"])), reverse=True)
+                if v and v[0][0] >= st.MATCH_MIN and (len(v) < 2 or v[1][0] <= v[0][0] - st.MATCH_GAP):
+                    self.pick["tabs"][i] = d["rows"][v[0][1]][1]
+        self.build_picker()
+
+    def build_picker(self):
+        self.mode = "pick"
+        self.settings_open = False
+        self.clear()
+        self._pics = []
+        self.root.geometry("")
+        p, w = self.pick, self.wrap
+        self.header("Choose tabs", "sorted together as one", game_toggle=False)
+        body = tk.Frame(w, bg=BG)
+        body.pack(fill="x", pady=(10, 0))
+        if p["shot"] is not None:
+            s = p["s"]
+            x0, y0 = int(st.ROW_X[0] * s), p["shot"].oy
+            im = p["shot"].crop(x0, y0, int((st.ROW_X[1] - st.ROW_X[0]) * s), p["shot"].h)
+            img = tk.PhotoImage(data=base64.b64encode(png_bytes(im)))
+            self._pics.append(img)
+            cv = tk.Canvas(body, width=im.w + 34, height=im.h, bg=BG, highlightthickness=0, cursor="hand2")
+            cv.pack(side="left", anchor="n")
+            cv.create_image(34, 0, image=img, anchor="nw")
+            for y, pic in p["rows"]:
+                n = next((i + 1 for i, t in enumerate(p["tabs"]) if t["rgb"] == pic["rgb"]), 0)
+                top, bot = y - y0, y - y0 + st.ROW_H * s
+                if n:
+                    cv.create_rectangle(35, top + 1, 34 + im.w - 1, bot - 1, outline=GOLD_HI, width=3)
+                    cv.create_rectangle(4, top + 4, 28, bot - 4, fill=GOLD, outline="")
+                    cv.create_text(16, (top + bot) / 2, text=str(n), font=FB, fill="#1a1610")
+                else:
+                    cv.create_rectangle(9, top + 8, 23, bot - 8, outline="#5c6068")
+            cv.bind("<Button-1>", lambda e: self.toggle_tab(e.y + y0))
+        side = tk.Frame(body, bg=BG)
+        side.pack(side="left", anchor="n", padx=(14, 0))
+        tk.Label(side, text="Click the tabs to sort together,\nas if they were one big tab.", font=F, fg=TEXT, bg=BG,
+                 justify="left", anchor="w").pack(fill="x")
+        tk.Label(side, text="They're recognised by name, icon and\ncolour, so you can move them around\nin the list. Pick them "
+                            "again after you\nrename or recolour one, or in a new\nleague.", font=FS, fg=MUTED, bg=BG,
+                 justify="left", anchor="w").pack(fill="x", pady=(6, 0))
+        tk.Label(side, text="Not in the picture? Scroll the list in the\ngame, then press Look again.", font=FS, fg=MUTED,
+                 bg=BG, justify="left", anchor="w").pack(fill="x", pady=(6, 0))
+        self.button(side, "Look again", self.look_at_tabs, small=True).pack(anchor="w", pady=(6, 0))
+        tk.Label(side, text="Name", font=FS, fg=MUTED, bg=BG, anchor="w").pack(fill="x", pady=(16, 2))
+        p["var"] = tk.StringVar(value=p["name"])
+        tk.Entry(side, textvariable=p["var"], font=F, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat", width=18,
+                 highlightthickness=1, highlightbackground=LINE, highlightcolor=GOLD).pack(anchor="w", ipady=3)
+        tk.Label(side, text="Chosen", font=FS, fg=MUTED, bg=BG, anchor="w").pack(fill="x", pady=(14, 2))
+        if not p["tabs"]:
+            tk.Label(side, text="none yet", font=FS, fg=MUTED, bg=BG, anchor="w").pack(fill="x")
+        for i, t in enumerate(p["tabs"]):
+            row = tk.Frame(side, bg=BG)
+            row.pack(anchor="w", pady=(0, 4))
+            tk.Label(row, image=self.pic_image(t), bg=GOLD, bd=1).pack(side="left")
+            x = tk.Label(row, text="✕", font=FS, fg=MUTED, bg=BG, padx=6, cursor="hand2")
+            x.pack(side="left")
+            x.bind("<Button-1>", lambda e, n=i: self.drop_tab(n))
+        if p["msg"]:
+            tk.Label(side, text=p["msg"], font=FS, fg=RED, bg=BG, justify="left", anchor="w", wraplength=230
+                     ).pack(fill="x", pady=(10, 0))
+        btns = tk.Frame(side, bg=BG)
+        btns.pack(anchor="w", pady=(18, 0))
+        sv = self.button(btns, "Save", self.save_set, primary=True)
+        sv.pack(side="left")
+        self.enable(sv, bool(p["tabs"]))
+        self.button(btns, "Cancel", self.leave_picker).pack(side="left", padx=(8, 0))
+        if p["id"]:
+            self.button(side, "Delete this set", self.delete_set, small=True).pack(anchor="w", pady=(12, 0))
+        self.status = tk.Label(side, text="", font=FS, fg=MUTED, bg=BG, anchor="w")
+        self.status.pack(fill="x", pady=(8, 0))
+
+    def toggle_tab(self, y):
+        p = self.pick
+        if self.busy or not p:
+            return
+        hit = next((pic for t, pic in p["rows"] if t <= y < t + st.ROW_H * p["s"]), None)
+        if not hit:
+            return
+        p["name"], p["msg"] = p["var"].get(), ""
+        at = next((i for i, t in enumerate(p["tabs"]) if t["rgb"] == hit["rgb"]), None)
+        if at is not None:
+            del p["tabs"][at]
+        elif len(p["tabs"]) >= st.MAX_TABS:
+            p["msg"] = f"{st.MAX_TABS} tabs at most"
+        else:
+            p["tabs"].append(hit)
+        self.build_picker()
+
+    def drop_tab(self, n):
+        self.pick["name"] = self.pick["var"].get()
+        del self.pick["tabs"][n]
+        self.build_picker()
+
+    def save_set(self):
+        p = self.pick
+        d = {"id": p["id"] or f"{time.time():.0f}", "name": p["var"].get().strip()[:16] or "Tabs", "game": self.s["game"],
+             "tabs": p["tabs"]}
+        old = [x["id"] for x in self.s["sets"]]
+        if d["id"] in old:
+            self.s["sets"][old.index(d["id"])] = d
+        else:
+            self.s["sets"].append(d)
+        self.s["active"] = d["id"]
+        self.scan = None
+        self.save()
+        self.leave_picker()
+
+    def delete_set(self):
+        self.s["sets"] = [x for x in self.s["sets"] if x["id"] != self.pick["id"]]
+        self.s["active"] = ""
+        self.scan = None
+        self.save()
+        self.leave_picker()
+
+    def leave_picker(self):
+        if self.busy:
+            return
+        self.pick = None
+        self.build_main()
 
     # ---------------------------------------------------------------- settings page
     def build_settings(self):
@@ -1047,6 +1325,8 @@ class SorterApp:
         if self.busy or g == self.s["game"]:
             return
         self.s["game"] = g
+        self.s["active"] = ""
+        self.scan = None
         self.save()
         self.build_main()
 
@@ -1089,6 +1369,13 @@ class SorterApp:
                 if unk:
                     tk.Label(self.pre_rows, text=f"{len(unk)} not recognised - they go last, together", font=FS,
                              fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+                split = (self.scan or {}).get("split") or []
+                if split:
+                    nm = {t.key: t.name for t in self.scan["types"]}
+                    tk.Label(self.pre_rows, text="Too full to keep every type whole - split over two tabs: "
+                             + ", ".join(nm.get(k, "not recognised") for k in split)
+                             + ". Add another tab to the set to avoid that.", font=FS, fg=AMBER, bg=CARD, anchor="w",
+                             justify="left", wraplength=360).pack(fill="x")
                 if left:
                     tk.Label(self.pre_rows, text=f"{len(left)} don't fit the new layout - they stay where they are",
                              font=FS, fg=AMBER, bg=CARD, anchor="w").pack(fill="x")
@@ -1123,16 +1410,22 @@ class SorterApp:
         sc_ = self.scan
         if not sc_:
             cv.delete("all")
-            cv.create_text(180, 180, text="Press Scan to read the open tab.\nNothing gets moved.",
+            cv.configure(height=360, bg="#101216")
+            what = "the open tab" if not self.active() else "these tabs"
+            cv.create_text(180, 180, text=f"Press Scan to read {what}.\nNothing gets moved.",
                            fill=MUTED, font=F, justify="center")
             self.flags.configure(text="")
             self.pv_title.configure(text="Planned layout")
             return
         types = {t.key: t for t in sc_["types"]}
         items = sc_["items"]
-        spots = [sc_["plan"].get(id(it)) for it in items] if self.view == "after" else [(it.c, it.r) for it in items]
-        self.draw_grid(cv, 360, items, spots, sc_["cols"], types)
-        self.pv_title.configure(text=("Planned layout" if self.view == "after" else "Tab now")
+        spots = ([sc_["plan"].get(id(it)) for it in items] if self.view == "after" else
+                 [(it.tab, (it.c, it.r)) for it in items])
+        n = len(sc_["sizes"])
+        h = 360 if n not in (2, 3) else 176 if n == 2 else 115
+        cv.configure(height=h, bg="#101216" if n == 1 else CARD)
+        self.draw_tabs(cv, 360, h, items, spots, sc_["sizes"], types)
+        self.pv_title.configure(text=("Planned layout" if self.view == "after" else "Tab now" if n == 1 else "Tabs now")
                                 + f"  ·  {len(items)} items")
         for i, (name, colour, count) in enumerate(sc.scan_summary(items, sc_["types"])):
             cell = tk.Frame(self.legend, bg=CARD)
@@ -1152,21 +1445,32 @@ class SorterApp:
 
     def make_plan(self, scan, inv_busy=None):
         """Target layout (Columns/Rows) + the simulated moves and their numbers, stored on the scan."""
-        items, types, n = scan["items"], scan["types"], scan["cols"]
-        place, left = sc.plan_layout(items, types, n, n, self.s["fill"])
-        scan["plan"], scan["left"] = place, left
         busy = inv_busy or self.inv_busy or [[False] * 12 for _ in range(5)]
-        targets = {i: place[id(it)] for i, it in enumerate(items) if id(it) in place}
+        scan["plan"], scan["left"], scan["split"] = {}, [], []       # plan: id(item) -> (tab, (c, r))
         try:
-            moves = sc.Planner(items, targets, n, n, busy).simulate()
+            if len(scan["sizes"]) > 1:
+                scan["plan"], scan["split"] = st.plan_tabs(items := scan["items"], scan["types"], scan["sizes"], self.s["fill"])
+            else:
+                items, n = scan["items"], scan["sizes"][0]
+                place, scan["left"] = sc.plan_layout(items, scan["types"], n, n, self.s["fill"])
+                scan["plan"] = {k: (0, v) for k, v in place.items()}
+            moves = self.planner_for(scan, busy).simulate()
             scan["moves"], scan["stuck"] = moves, ""
-            st = sc.plan_stats(moves, len(items), self.s.get("speed", 1.0))
-            st["items_moved"] = len({m.iid for m in moves})
+            nums = sc.plan_stats(moves, len(items), self.s.get("speed", 1.0))
+            nums["items_moved"] = len({m.iid for m in moves if m.iid >= 0})
             if self.s.get("sec_per_move"):
-                st["seconds"] = round(len(moves) * self.s["sec_per_move"])
-            scan["stats"] = st
+                nums["seconds"] = round(len(moves) * self.s["sec_per_move"])
+            scan["stats"] = nums
         except sc.Stuck as e:
             scan["moves"], scan["stats"], scan["stuck"] = None, None, str(e)
+
+    @staticmethod
+    def planner_for(scan, busy):
+        items, sizes, plan = scan["items"], scan["sizes"], scan["plan"]
+        targets = {i: plan[id(it)] for i, it in enumerate(items) if id(it) in plan}
+        if len(sizes) > 1:
+            return st.TabPlanner(items, targets, sizes, busy)
+        return sc.Planner(items, {i: v[1] for i, v in targets.items()}, sizes[0], sizes[0], busy)
 
     # ---------------------------------------------------------------- the loop
     def pump(self):
@@ -1217,6 +1521,8 @@ class SorterApp:
             self.bar_stopped(arg)
         elif what == "finished":
             self.build_done(arg)
+        elif what == "tab_list":
+            self.got_tab_list(arg)
         elif what == "scanned":
             if self.after_scan == "plan" and self.scan:
                 self.after_scan = ""
@@ -1322,7 +1628,7 @@ class SorterApp:
         shot.ox, shot.oy = x, y
         return shot
 
-    def keep_clear_of_grid(self, cal):
+    def keep_clear_of_grid(self, cal, tabs=False):
         """Our window must not cover the stash or inventory in screenshots: park it in the gap between.
         (Runs on the worker thread, so it reads our window with Win32 and asks the Tk thread to move it.)"""
         try:
@@ -1337,8 +1643,10 @@ class SorterApp:
 
             def hits(box):
                 return not (wx + ww < box[0] or wx > box[2] or wy + wh < box[1] or wy > box[3])
-            if hits(stash_box) or hits(inv_box):
-                gap_l, gap_r = stash_box[2], inv_box[0]
+            pb = st.panel_box(ch / sc.REF_H)                 # the tab list, when we need to see and click it
+            tab_box = (cx + pb[0], cy + pb[1], cx + pb[0] + pb[2] + 50, cy + pb[1] + pb[3])
+            if hits(stash_box) or hits(inv_box) or (tabs and hits(tab_box)):
+                gap_l, gap_r = tab_box[2] if tabs else stash_box[2], inv_box[0]
                 nx = int(gap_l + max(0, (gap_r - gap_l - ww) / 2))
                 self.ui.put(("move", (nx, int(cy + 60))))
                 time.sleep(0.35)
@@ -1404,6 +1712,108 @@ class SorterApp:
             self.ui.put(("status", ("Calibration failed - see poe_stash_sorter_data\\errors.txt", RED)))
         self.ui.put(("done", None))
 
+    # ---------------------------------------------------------------- opening tabs from the list
+    def move_to_park(self, cal):
+        self.guard()
+        move_mouse(self.client[0] + cal["park"][0], self.client[1] + cal["park"][1])
+        time.sleep(0.15)
+
+    def park_clean(self, cal):
+        """Rest the mouse on the Stash title; refuse to go on if an item is on the cursor."""
+        self.move_to_park(cal)
+        if not self.cursor_clean(cal):
+            time.sleep(0.35)                             # a popup may still be fading
+            if not self.cursor_clean(cal):
+                raise Stopped("something is on the cursor - put it down first")
+
+    def tab_list(self, s):
+        return self.grab_client(*st.panel_box(s))
+
+    def click_row(self, top, s):
+        """Open the tab on that row. Only ever called with an empty cursor (park_clean)."""
+        x, y = st.row_centre(top, s)
+        if not st.in_rows(x, y, s):
+            raise Stopped("refused a click outside the tab list")
+        self.guard()
+        click(self.client[0] + x, self.client[1] + y)
+
+    def find_row(self, cal, pic, s):
+        """Row top y of a tab, scrolling the list if needed."""
+        shot = self.tab_list(s)
+        y = st.find_tab(shot, pic, s)
+        if y is not None:
+            return y
+        ay, tops = st.arrow_y(shot, s), st.row_tops(shot, s)
+        if ay is not None and len(tops) > 1:             # maybe it's the open tab, which is drawn lighter: open another
+            k = min(range(len(tops)), key=lambda i: abs(tops[i] + st.ROW_H * s / 2 - ay))
+            self.click_row(tops[k + 1 if k + 1 < len(tops) else k - 1], s)
+            self.move_to_park(cal)
+            time.sleep(0.35)
+            y = st.find_tab(self.tab_list(s), pic, s)
+            if y is not None:
+                return y
+        pb = st.panel_box(s)
+        mid = (self.client[0] + int(sum(st.ROW_X) / 2 * s), self.client[1] + pb[1] + pb[3] // 2)
+
+        def scroll(n):
+            self.guard()
+            wheel(*mid, n)
+            self.move_to_park(cal)
+            time.sleep(0.1)
+            return self.tab_list(s)
+        last = self.tab_list(s)
+        for way in (6, -3):                              # to the top, then down a bit at a time
+            for _ in range(40):
+                now = scroll(way)
+                y = st.find_tab(now, pic, s)
+                if y is not None:
+                    return y
+                if sc.patch_diff(now, sc.patch_sample(last, 6), 6) < 1.5:
+                    break
+                last = now
+        raise Stopped("couldn't find one of the tabs in the list - press Edit and pick the tabs again")
+
+    def open_tab(self, cal, tab_set, k, board=None):
+        """Open tab k of the set and make sure it's really open: the arrow must sit next to its row and, with
+        `board`, the tab must show what we expect in it. Never called with an item on the cursor."""
+        s = self.client[3] / sc.REF_H
+        self.seen = {}
+        self.park_clean(cal)
+        try:
+            for go in range(2):
+                y = self.find_row(cal, tab_set["tabs"][k], s)
+                self.click_row(y, s)
+                self.move_to_park(cal)
+                end = time.time() + 3
+                while time.time() < end:
+                    self.guard()
+                    ay = st.arrow_y(self.tab_list(s), s)
+                    if ay is not None and abs(ay - (y + st.ROW_H * s / 2)) < st.ROW_H * s * 0.35:
+                        return self.tab_settled(board)
+                    time.sleep(0.05)
+        except st.TabError as e:
+            raise Stopped(str(e))
+        raise Stopped("a tab didn't open")
+
+    def tab_settled(self, board):
+        """Wait until the newly opened tab has drawn its items."""
+        if board is None:
+            time.sleep(0.7)
+            return
+        g = board[1]
+        end = time.time() + 4
+        while True:
+            occ = self.read_occ(g)
+            off = sum((v != "empty") != (board[0].g[r][c] is not None) for r, row in enumerate(occ) for c, v in enumerate(row))
+            if not off:
+                return
+            if time.time() > end:
+                if off <= 2:                             # right tab, a cell or two hard to read
+                    return
+                raise Stopped(f"the tab that opened doesn't look like it should ({off} cells differ)")
+            self.guard()
+            time.sleep(0.05)
+
     # ---------------------------------------------------------------- scan (preview)
     def start_scan(self):
         if self.busy or not self.calib():
@@ -1448,95 +1858,51 @@ class SorterApp:
 
     def _scan(self):
         saved_clip = None
-        typed = False
+        self.typed = False
         try:
             cal = self.calib()
+            tab_set = self.active()
             saved_clip = clipboard_get()
             types = sc.term_list(self.s)
             self.ui.put(("status", ("Scanning - switching to the game…", GOLD_HI)))
             if not self.bring_poe_front():
                 raise Stopped("couldn't bring Path of Exile to the front")
-            self.keep_clear_of_grid(cal)
-            cx, cy, cw, ch = self.client
-            s = ch / sc.REF_H
-            self.guard()
-            move_mouse(cx + cal["park"][0], cy + cal["park"][1])      # no tooltips over the grid
-            time.sleep(0.12)
-            l, t, r, b = cal["frame"]
-            area = self.grab_client(int(l - 8), int(t - 8), int(r - l + 17), int(b - t + 17))
-            fr = sc.find_stash_frame(area, s)
-            if not fr:
-                raise Stopped("the stash isn't open")
-            quad = sc.looks_quad(area, fr)
-            g = sc.stash_grid(fr, quad)
-            settle = self.s["settle_ms"] / 1000
-
-            # start from an empty search so the background read is clean
-            self.ui.put(("status", ("Clearing the search…", GOLD_HI)))
-            self.clear_search()
-            typed = True
-            time.sleep(settle)
-            base = self.grab_client(*g.bbox())
-            if sc.outlined_rects(base, g):
-                raise Stopped("couldn't clear the stash search (Ctrl+F didn't reach it?)")
-            occ = sc.occupancy(base, g)
-            occupied = sum(1 for row in occ for v in row if v != "empty")
-            pics = {"00_empty_search": base}
-
-            matches, all_rects = [], []
-            for i, t in enumerate(types, 1):
-                self.ui.put(("status", (f"Searching {i}/{len(types)}: {t.name}…", GOLD_HI)))
-                shot, rects = self.search(t.term, g, settle)
-                matches.append((t.key, rects))
-                all_rects.extend(rects)
-                pics[f"{i:02d}_{t.key}"] = shot
-                if i == 1 and not rects and not self.search_took(base, shot, g, occ):
-                    raise Stopped("the search box didn't respond to Ctrl+F")
-            levels = []
-            if self.s.get("levels", True):
-                for k, (place, bit, term) in enumerate(sc.ILVL_TERMS, 1):
-                    self.ui.put(("status", (f"Reading item levels {k}/{len(sc.ILVL_TERMS)}…", GOLD_HI)))
-                    shot, rects = self.search(term, g, settle)
-                    levels.append((place, bit, rects))
-                    pics[f"L{k}_{place}_{bit}"] = shot
-            # footprints for anything no term outlined: a catch-all search
-            owned = {(cc, rr) for (c, r, w, h) in all_rects for rr in range(r, r + h) for cc in range(c, c + w)}
-            missing = [(c, r) for r in range(g.rows) for c in range(g.cols) if occ[r][c] != "empty" and (c, r) not in owned]
-            if missing:
-                self.ui.put(("status", ("Measuring the items no term caught…", GOLD_HI)))
-                for k, term in enumerate(('"."', "e", "a", "o")):
-                    shot, rects = self.search(term, g, settle)
-                    pics[f"{len(types) + 1 + k:02d}_any_{sc.safe_name(term) or 'dot'}"] = shot
-                    matches.append(("", rects))
-                    for (c, r, w, h) in rects:
-                        owned.update((cc, rr) for rr in range(r, r + h) for cc in range(c, c + w))
-                    missing = [p for p in missing if p not in owned]
-                    if not missing:
-                        break
-            self.ui.put(("status", ("Clearing the search…", GOLD_HI)))
-            self.clear_search()
-            typed = False
-
-            items = sc.assemble(occ, matches)
-            leveled = sc.apply_levels(items, levels) if levels else 0
+            self.keep_clear_of_grid(cal, tabs=bool(tab_set))
+            self.move_to_park(cal)                           # no tooltips over the grid
+            n = len(tab_set["tabs"]) if tab_set else 1
+            got, pics, occs = [], {}, []
+            for k in range(n):
+                if tab_set:
+                    self.ui.put(("status", (f"Opening tab {k + 1} of {n}…", GOLD_HI)))
+                    self.open_tab(cal, tab_set, k)
+                t = self.read_tab(cal, types, f"Tab {k + 1}/{n} · " if n > 1 else "", bool(tab_set))
+                for it in t["items"]:
+                    it.tab = k
+                if any(t["occ"] == o and t["items"] for o in occs):
+                    raise Stopped("two of the tabs show exactly the same items - pick the tabs again")
+                got.append(t)
+                occs.append(t["occ"])
+                pics.update({(f"T{k + 1}_" if n > 1 else "") + name: p for name, p in t["pics"].items()})
             try:
                 self.check_live(cal)                     # inventory room, for the plan
             except Exception:
                 log_error("inventory look")
-            scan = {"items": items, "types": types, "cols": g.cols, "grid": g, "occupied": occupied,
-                    "when": time.strftime("%H:%M:%S"), "t": time.time()}
+            items = [it for t in got for it in t["items"]]
+            leveled = sum(t["leveled"] for t in got)
+            scan = {"items": items, "types": types, "sizes": [t["grid"].cols for t in got],
+                    "grids": [t["grid"] for t in got], "set": tab_set, "when": time.strftime("%H:%M:%S"), "t": time.time()}
             self.make_plan(scan)
             self.scan = scan
-            self.save_last_scan(pics, occ)
+            self.save_last_scan(pics, occs)
             self.ui.put(("scanned", None))
             unk = sum(1 for it in items if not it.type)
             lv = (f", item levels read for {leveled}" if leveled else
-                  " - couldn't read item levels" if levels else "")
-            self.ui.put(("status", (f"Scanned {len(items)} items at {self.scan['when']}{lv}"
+                  " - couldn't read item levels" if self.s.get("levels", True) else "")
+            self.ui.put(("status", (f"Scanned {len(items)} items{f' in {n} tabs' if n > 1 else ''} at {self.scan['when']}{lv}"
                                     + (f" - {unk} not recognised" if unk else "") + ". Nothing was moved.", GREEN)))
         except Stopped as e:
             self.ui.put(("status", (f"Scan stopped: {e}. Nothing was moved.", RED)))
-            if typed and not self.stop.is_set():
+            if self.typed and not self.stop.is_set():
                 try:
                     self.clear_search()
                 except Stopped:
@@ -1548,6 +1914,74 @@ class SorterApp:
             if saved_clip is not None:
                 clipboard_set(saved_clip)
         self.ui.put(("done", None))
+
+    def read_tab(self, cal, types, label="", just_opened=False) -> dict:
+        """Read the tab that's open now: its grid, items, types and levels."""
+        s = self.client[3] / sc.REF_H
+        l, t, r, b = cal["frame"]
+        area = self.grab_client(int(l - 8), int(t - 8), int(r - l + 17), int(b - t + 17))
+        fr = sc.find_stash_frame(area, s)
+        if not fr:
+            raise Stopped("the stash isn't open" if not just_opened else
+                          "one of the tabs isn't a normal or quad tab - only those can be sorted")
+        quad = sc.looks_quad(area, fr)
+        g = sc.stash_grid(fr, quad)
+        settle = self.s["settle_ms"] / 1000
+
+        # start from an empty search so the background read is clean
+        self.ui.put(("status", (label + "Clearing the search…", GOLD_HI)))
+        self.clear_search()
+        self.typed = True
+        time.sleep(settle)
+        base = self.grab_client(*g.bbox())
+        occ = sc.occupancy(base, g)
+        if just_opened and all(v == "empty" for row in occ for v in row):
+            time.sleep(1.5)                              # really empty, or still loading?
+            base = self.grab_client(*g.bbox())
+            occ = sc.occupancy(base, g)
+        if sc.outlined_rects(base, g):
+            raise Stopped("couldn't clear the stash search (Ctrl+F didn't reach it?)")
+        pics = {"00_empty_search": base}
+        if all(v == "empty" for row in occ for v in row):
+            self.typed = False
+            return {"items": [], "occ": occ, "grid": g, "pics": pics, "leveled": 0}
+
+        matches, all_rects = [], []
+        for i, ty in enumerate(types, 1):
+            self.ui.put(("status", (f"{label}Searching {i}/{len(types)}: {ty.name}…", GOLD_HI)))
+            shot, rects = self.search(ty.term, g, settle)
+            matches.append((ty.key, rects))
+            all_rects.extend(rects)
+            pics[f"{i:02d}_{ty.key}"] = shot
+            if i == 1 and not rects and not self.search_took(base, shot, g, occ):
+                raise Stopped("the search box didn't respond to Ctrl+F")
+        levels = []
+        if self.s.get("levels", True):
+            for k, (place, bit, term) in enumerate(sc.ILVL_TERMS, 1):
+                self.ui.put(("status", (f"{label}Reading item levels {k}/{len(sc.ILVL_TERMS)}…", GOLD_HI)))
+                shot, rects = self.search(term, g, settle)
+                levels.append((place, bit, rects))
+                pics[f"L{k}_{place}_{bit}"] = shot
+        # footprints for anything no term outlined: a catch-all search
+        owned = {(cc, rr) for (c, r, w, h) in all_rects for rr in range(r, r + h) for cc in range(c, c + w)}
+        missing = [(c, r) for r in range(g.rows) for c in range(g.cols) if occ[r][c] != "empty" and (c, r) not in owned]
+        if missing:
+            self.ui.put(("status", (label + "Measuring the items no term caught…", GOLD_HI)))
+            for k, term in enumerate(('"."', "e", "a", "o")):
+                shot, rects = self.search(term, g, settle)
+                pics[f"{len(types) + 1 + k:02d}_any_{sc.safe_name(term) or 'dot'}"] = shot
+                matches.append(("", rects))
+                for (c, r, w, h) in rects:
+                    owned.update((cc, rr) for rr in range(r, r + h) for cc in range(c, c + w))
+                missing = [p for p in missing if p not in owned]
+                if not missing:
+                    break
+        self.ui.put(("status", (label + "Clearing the search…", GOLD_HI)))
+        self.clear_search()
+        self.typed = False
+        items = sc.assemble(occ, matches)
+        return {"items": items, "occ": occ, "grid": g, "pics": pics,
+                "leveled": sc.apply_levels(items, levels) if levels else 0}
 
     @staticmethod
     def search_took(base, shot, g, occ) -> bool:
@@ -1568,13 +2002,14 @@ class SorterApp:
     def save_last_scan(self, pics, occ):
         try:
             LAST.mkdir(parents=True, exist_ok=True)
-            for old in list(LAST.glob("[0-9]*.png")) + list(LAST.glob("L[0-9]*.png")):
+            for old in list(LAST.glob("[0-9]*.png")) + list(LAST.glob("L[0-9]*.png")) + list(LAST.glob("T[0-9]*.png")):
                 old.unlink()
             for name, shot in pics.items():
                 write_png(LAST / f"{name}.png", shot)
             sc_ = self.scan
             save_json(LAST / "scan.json", {
-                "when": time.strftime("%Y-%m-%d %H:%M:%S"), "grid": sc_["grid"].to_dict(),
+                "when": time.strftime("%Y-%m-%d %H:%M:%S"), "grids": [g.to_dict() for g in sc_["grids"]],
+                "set": (sc_["set"] or {}).get("id", ""),
                 "items": [it.to_dict() | {"to": sc_["plan"].get(id(it))} for it in sc_["items"]],
                 "types": [t.__dict__ for t in sc_["types"]], "occ": occ})
         except Exception:
@@ -1582,14 +2017,14 @@ class SorterApp:
 
     def load_last_scan(self):
         d = load_json(LAST / "scan.json", None)
-        if not d:
+        if not d or d.get("set", "") != (self.active() or {}).get("id", ""):
             return
         try:
             types = sc.types_from(d["types"])
             items = [sc.Item(x["c"], x["r"], x["w"], x["h"], x["type"], x.get("also", []), x.get("exact", True),
-                             x.get("ilvl", 0)) for x in d["items"]]
-            g = sc.Grid.from_dict(d["grid"])
-            scan = {"items": items, "types": types, "cols": g.cols, "grid": g, "occupied": 0,
+                             x.get("ilvl", 0), x.get("tab", 0)) for x in d["items"]]
+            grids = [sc.Grid.from_dict(x) for x in d.get("grids") or [d["grid"]]]
+            scan = {"items": items, "types": types, "sizes": [g.cols for g in grids], "grids": grids, "set": self.active(),
                     "when": d.get("when", ""), "t": 0}
             self.make_plan(scan)
             self.scan = scan
@@ -1643,16 +2078,20 @@ class SorterApp:
     def _sort(self):
         cal = self.calib()
         scan = self.scan
-        items, n, g = scan["items"], scan["cols"], scan["grid"]
+        items, grids, tab_set = scan["items"], scan["grids"], scan["set"]
+        many = len(grids) > 1
         inv = sc.Grid.from_dict(cal["inv"])
-        boxes = [(gr.x0, gr.y0, gr.cols * gr.cell, gr.rows * gr.cell) for gr in (g, inv)]   # the grids exactly
         names = {t.key: t.name for t in scan["types"]}
         name = lambda it: names.get(it.type, "Item") if it.type else "Item"
-        before = [(it.c, it.r) for it in items]
+        before = [(it.tab, (it.c, it.r)) for it in items]
         wait = self.s["move_ms"] / 1000
         t0 = time.time()
         done, cur, holding, retries = 0, "", False, 0
         planner = None
+        self.seen = {}
+
+        def boards_of(p):
+            return p.boards if many else [p.stash]
         try:
             if not self.bring_poe_front():
                 raise Stopped("couldn't bring Path of Exile to the front")
@@ -1664,19 +2103,23 @@ class SorterApp:
             time.sleep(0.15)
             if not self.cursor_clean(cal):
                 raise Stopped("something is on the cursor - put it down first")
-            occ = self.read_occ(g)
-            want = [[False] * n for _ in range(n)]
-            for it in items:
-                for r in range(it.r, it.r + it.h):
-                    for c in range(it.c, it.c + it.w):
-                        want[r][c] = True
-            diff = sum(1 for r in range(n) for c in range(n) if (occ[r][c] != "empty") != want[r][c])
-            if diff:
-                raise Stopped(f"the tab changed since the scan ({diff} cells differ) - press Rescan")
             iocc = self.read_occ(inv)
-            busy = [[v != "empty" for v in row] for row in iocc]
-            targets = {i: scan["plan"][id(it)] for i, it in enumerate(items) if id(it) in scan["plan"]}
-            planner = sc.Planner(items, targets, n, n, busy)
+            planner = self.planner_for(scan, [[v != "empty" for v in row] for row in iocc])
+            # every tab must still look like the scan (last one first, so tab 1 is open when the moves start)
+            for k in reversed(range(len(grids))):
+                if tab_set:
+                    self.ui.put(("bar", {"note": f"checking tab {k + 1}…"}))
+                    self.open_tab(cal, tab_set, k)
+                occ, board = self.read_occ(grids[k]), boards_of(planner)[k]
+                t_look = time.time()
+                while not sc.reads_like(occ, board) and time.time() - t_look < (3 if tab_set else 0):
+                    self.guard()
+                    time.sleep(0.1)
+                    occ = self.read_occ(grids[k])
+                diff = sum((v != "empty") != (board.g[r][c] is not None) for r, row in enumerate(occ) for c, v in enumerate(row))
+                if diff:
+                    raise Stopped((f"tab {k + 1}" if many else "the tab")
+                                  + f" changed since the scan ({diff} cells differ) - press Rescan")
             total = len(planner.simulate())
             per_move = []
             self.seen = {}
@@ -1685,6 +2128,16 @@ class SorterApp:
                 mv = planner.next_move()
                 if mv is None:
                     break
+                g = grids[planner.cur if many else 0]
+                if mv.kind == "tab":
+                    k = mv.dst[0]
+                    cur = f"opening tab {k + 1}"
+                    self.ui.put(("bar", {"note": cur + "…"}))
+                    self.open_tab(cal, tab_set, k, (planner.boards[k], grids[k]))
+                    planner.apply(mv)
+                    done += 1
+                    continue
+                boxes = [(gr.x0, gr.y0, gr.cols * gr.cell, gr.rows * gr.cell) for gr in (g, inv)]   # the grids exactly
                 it = items[mv.iid]
                 where_to = "inventory" if mv.kind == "to_inv" else "stash"
                 cur = sc.describe_move(mv, name(it)) + ("" if where_to == "stash" else " (inventory)")
@@ -1742,12 +2195,19 @@ class SorterApp:
                 if done % 15 == 0:
                     total = done + len(planner.simulate())
             self.ui.put(("bar", {"done": done, "total": max(done, 1), "name": "checking…", "eta": 0}))
-            occ = self.read_occ(g)
-            bad = sum(1 for i, (c, r) in targets.items() if occ[r][c] == "empty")
-            for i, it in enumerate(items):
-                if i in targets:
-                    it.c, it.r = targets[i]
-            after = [(it.c, it.r) for it in items]
+            plan = scan["plan"]
+            order = [planner.cur] + [k for k in range(len(grids)) if k != planner.cur] if many else [0]
+            bad = 0
+            for n, k in enumerate(order):                # one last look at every tab
+                if n:
+                    self.open_tab(cal, tab_set, k, (planner.boards[k], grids[k]))
+                occ = self.read_occ(grids[k])
+                bad += sum(1 for it in items if id(it) in plan and plan[id(it)][0] == k
+                           and occ[plan[id(it)][1][1]][plan[id(it)][1][0]] == "empty")
+            for it in items:
+                if id(it) in plan:
+                    it.tab, (it.c, it.r) = plan[id(it)]
+            after = [(it.tab, (it.c, it.r)) for it in items]
             scan["t"] = 0                                # next Sort scans again
             self.make_plan(scan)
             note = ("Everything is where the plan put it." if not bad else
@@ -1759,7 +2219,7 @@ class SorterApp:
                 note += (f"\nAverage {sum(per_move) / len(per_move):.2f} s per move with a {self.s['move_ms']} ms"
                          " pause between clicks (Settings).")
             self.ui.put(("finished", {"moves": done, "secs": time.time() - t0, "note": note, "items": items,
-                                      "before": before, "after": after, "types": scan["types"], "cols": n}))
+                                      "before": before, "after": after, "types": scan["types"], "sizes": scan["sizes"]}))
         except Stopped as e:
             extra = ("An item may still be on your cursor - click it back into the stash." if holding else
                      f"{done} moves were made. Press Sort to scan again and carry on.")
@@ -1777,7 +2237,6 @@ class SorterApp:
         self.ui.put(("done", None))
 
     def after_stop(self, scan, done):
-        self.root.after(0, lambda: self.root.attributes("-topmost", self.s["topmost"]))
         if done:
             scan["t"] = 0                                # the tab changed: Sort rescans first
 
@@ -1800,7 +2259,7 @@ class SorterApp:
         """Keep what the sorter saw when it stopped (last_scan, stopped.png), for finding out why."""
         try:
             LAST.mkdir(parents=True, exist_ok=True)
-            write_png(self.grab_client(*g.bbox()), LAST / "stopped.png")
+            write_png(LAST / "stopped.png", self.grab_client(*g.bbox()))
         except Exception:
             log_error("stop picture")
 
@@ -1810,7 +2269,8 @@ class SorterApp:
         if not n:
             return ""
         return (f"\n{n} stash item{'s are' if n != 1 else ' is'} still in your inventory - put "
-                f"{'them' if n != 1 else 'it'} back in the tab before you sort again.")
+                f"{'them' if n != 1 else 'it'} back in {'any of the tabs' if hasattr(planner, 'boards') else 'the tab'}"
+                " before you sort again.")
 
     def close(self):
         self.stop.set()
@@ -1844,7 +2304,8 @@ def selftest(out: str) -> None:
         res["poe"] = len(find_poe())
         g = sc.Grid(23, 169, 35, 24, 24)
         res["grid"] = g.span_x(1) == (58, 92)
-        res["ok"] = res["grab"] and res["icon"] and res["grid"] and res["input_size"] in (28, 40)
+        res["tabs"] = st.in_rows(989, 530, 1.0)
+        res["ok"] = res["tabs"] and res["grab"] and res["icon"] and res["grid"] and res["input_size"] in (28, 40)
     except Exception:
         res["error"] = traceback.format_exc()
     Path(out).write_text(json.dumps(res), "utf-8")

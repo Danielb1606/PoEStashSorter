@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import stashcore as sc  # noqa: E402
+import stashtabs as st  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures"
 passed = 0
@@ -283,6 +284,75 @@ def test_popup_after_a_drop():
     check(not ok and seen is None and t >= 0.9, "an item that never lands is a failed move")
     ok, _, seen, t = play([(0.5, early), (99, good)])
     check(ok and seen == good, "a slow game is waited for")
+
+
+def test_tab_list():
+    """Dan's tab list on 2026-12-28, D1 open: rows, arrow, and telling Spare1 (row 12) from Spare2 (row 13)."""
+    p = shot("tab_list", 888, 119)
+    tops = st.row_tops(p, 1.0)
+    check(len(tops) == 30 and abs(tops[0] - 123.3) < 1, f"30 rows {len(tops), tops[0]}")
+    check(abs(st.arrow_y(p, 1.0) - (tops[0] + 15.7)) < 6, "the arrow is at D1")
+    tabs = [st.remember_tab(p, tops, k, 1.0) for k in range(30)]
+    check(len(tabs[12]["not"]) == 1 and len(tabs[13]["not"]) == 1, "Spare1 and Spare2 remember each other")
+    for k in range(30):
+        check(abs(st.find_tab(p, tabs[k], 1.0) - tops[k]) < 2, f"row {k} found where it is")
+    # the list scrolled so far that Spare1 is gone: Spare2 must not pass for it
+    row = int(round(tops[13])) - p.oy
+    up = sc.Shot(p.w, p.h, p.buf[row * p.w * 4:] + bytes(row * p.w * 4), p.ox, p.oy)
+    check(st.find_tab(up, tabs[12], 1.0) is None, "Spare2 never passes for Spare1")
+    check(abs(st.find_tab(up, tabs[13], 1.0) - p.oy) < 3, "Spare2 is found where it moved to")
+    x, y = st.row_centre(tops[12], 1.0)
+    check(st.in_rows(x, y, 1.0) and not st.in_rows(1080, y, 1.0) and not st.in_rows(x, 1100, 1.0), "clicks stay on the rows")
+    sets = st.clean_sets([{"id": 1, "name": "Spares", "game": "poe2", "tabs": tabs[12:14]}, {"id": 2}, "junk"])
+    check(len(sets) == 1 and sets[0]["tabs"] == tabs[12:14], "sets are saved whole, junk is dropped")
+
+
+def test_tabs_as_one():
+    """Several tabs sorted as one: every type whole in one tab, only drops into empty cells, sorted stays sorted."""
+    import random
+    types = sc.types_from(sc.default_types())
+    shapes = [("body", 2, 3), ("shield", 2, 4), ("twohand", 2, 4), ("onehand", 1, 3), ("helmet", 2, 2), ("gloves", 2, 2),
+              ("boots", 2, 2), ("belt", 2, 1), ("flask", 1, 2), ("ring", 1, 1), ("amulet", 1, 1), ("jewel", 1, 1), ("", 1, 1)]
+    busy = [[c < 2 for c in range(12)] for _ in range(5)]
+    for seed in range(24):
+        rnd = random.Random(seed)
+        sizes = ([24, 24], [12, 12], [24, 12], [12, 12, 12])[seed % 4]
+        fill = sc.FILLS[seed // 4 % 2]
+        items = []
+        for t, n in enumerate(sizes):
+            b = sc.Board(n, n)
+            for _ in range(n * n // 3):
+                ty, w, h = rnd.choice(shapes)
+                c, r = rnd.randrange(n), rnd.randrange(n)
+                if b.free(c, r, w, h):
+                    b.put(1, c, r, w, h)
+                    items.append(sc.Item(c, r, w, h, ty, ilvl=rnd.randint(1, 86), tab=t))
+        place, split = st.plan_tabs(items, types, sizes, fill)
+        for ty in {i.type for i in items} - set(split):
+            check(len({place[id(i)][0] for i in items if i.type == ty}) == 1, f"{ty} whole in one tab")
+        moves = st.TabPlanner(items, {i: place[id(x)] for i, x in enumerate(items)}, sizes, busy).simulate()
+        boards, inv, cur, at = [sc.Board(n, n) for n in sizes], sc.Board(12, 5), 0, {}
+        for r in range(5):
+            inv.g[r][0] = inv.g[r][1] = -1
+        for i, it in enumerate(items):
+            boards[it.tab].put(i, it.c, it.r, it.w, it.h)
+            at[i] = (it.tab, (it.c, it.r))
+        for m in moves:
+            if m.kind == "tab":
+                cur = m.dst[0]
+                continue
+            it, a, b = items[m.iid], inv if m.kind == "from_inv" else boards[cur], inv if m.kind == "to_inv" else boards[cur]
+            check(at[m.iid] == (None if a is inv else cur, m.src), "picked up from the open tab or the inventory")
+            a.take(m.iid, *m.src, it.w, it.h)
+            check(b.free(*m.dst, it.w, it.h), "only into empty cells")
+            b.put(m.iid, *m.dst, it.w, it.h)
+            at[m.iid] = (None if b is inv else cur, m.dst)
+        check(all(at[i] == place[id(x)] for i, x in enumerate(items)), "ends exactly at the plan")
+        check(sum(m.kind == "tab" for m in moves) < 60, "doesn't keep flipping between tabs")
+        for x in items:
+            x.tab, (x.c, x.r) = place[id(x)]
+        again, _ = st.plan_tabs(items, types, sizes, fill)
+        check(all(again[id(x)] == (x.tab, (x.c, x.r)) for x in items), "sorted tabs stay put")
 
 
 def test_terms_and_settings():
